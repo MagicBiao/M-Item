@@ -32,13 +32,19 @@
 **虚拟物品**：永久/单次/包月/包年四种类型，月均/次均花费一目了然
 ![虚拟物品](docs/screenshots/virtual.png)
 
-**图库**：拍摄日期排序、引用追踪、系统图片保护、未使用一键清理
-![图库](docs/screenshots/gallery.png)
+## 快速运行与部署
 
-**深色模式**：全站一键切换
-![深色模式](docs/screenshots/dashboard-dark.png)
+### 方式一：本地一键运行（源码）
 
-## 快速部署（Docker）
+源码目录下执行一键启动脚本，首次运行自动创建虚拟环境、安装依赖并构建前端，之后每次双击即起：
+
+```cmd
+start.bat
+```
+
+启动后自动打开 `http://127.0.0.1:8000`，数据保存在 `backend/data`。Linux / macOS / NAS 用 `start.sh`。
+
+### 方式二：Docker 部署（NAS / 服务器推荐）
 
 已发布镜像，NAS / 服务器一条命令即可运行（数据全部落在 `./data` 目录）：
 
