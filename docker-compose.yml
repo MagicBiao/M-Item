@@ -1,0 +1,11 @@
+services:
+  m-item:
+    build: .
+    container_name: m-item
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Asia/Shanghai
+    restart: unless-stopped

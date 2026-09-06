@@ -1,0 +1,141 @@
+/* M-Item 全局样式：明亮卡片风 + 深色模式（CSS 变量驱动） */
+:root {
+  --m-bg: #f5f6f8;
+  --m-card: #ffffff;
+  --m-border: #ebeef3;
+  --m-text: #2b2f36;
+  --m-text2: #8a9099;
+  --m-shadow: 0 1px 3px rgba(17, 24, 39, 0.05), 0 1px 2px rgba(17, 24, 39, 0.04);
+  --m-radius: 12px;
+}
+
+html.dark {
+  --m-bg: #101418;
+  --m-card: #181d23;
+  --m-border: #242b34;
+  --m-text: #e3e7ee;
+  --m-text2: #8b939e;
+  --m-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+* { box-sizing: border-box; }
+
+html, body, #app { height: 100%; margin: 0; }
+
+body {
+  background: var(--m-bg);
+  color: var(--m-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---- 卡片 ---- */
+.m-card {
+  background: var(--m-card);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-radius);
+  box-shadow: var(--m-shadow);
+}
+.m-card + .m-card { margin-top: 14px; }
+/* 网格布局中的卡片由网格控制间距，抵消相邻边距（否则第 2 张起被下推、尺寸不一） */
+.m-grid > .m-card, .gal-grid > .m-card, .dash-grid3 > .m-card, .stat-row > .m-card { margin-top: 0; }
+.m-card-pad { padding: 18px; }
+
+.m-title {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.m-sub { color: var(--m-text2); font-size: 12px; }
+
+/* ---- 通用 ---- */
+.m-page { padding: 18px; max-width: 1280px; margin: 0 auto; }
+.m-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.m-flex { display: flex; align-items: center; gap: 8px; }
+.m-muted { color: var(--m-text2); }
+.m-mono { font-variant-numeric: tabular-nums; }
+
+.m-tag-item {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--m-bg);
+  border: 1px solid var(--m-border);
+  margin-right: 4px;
+}
+
+/* ---- 图片 ---- */
+.m-thumb {
+  width: 64px; height: 64px;
+  border-radius: 10px;
+  object-fit: cover;
+  background: var(--m-bg);
+  border: 1px solid var(--m-border);
+  flex-shrink: 0;
+}
+
+.m-empty-pic {
+  width: 64px; height: 64px;
+  border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--m-bg);
+  border: 1px dashed var(--m-border);
+  color: var(--m-text2);
+  flex-shrink: 0;
+}
+
+/* ---- 物品卡片流 ---- */
+.m-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+}
+
+.m-item-card {
+  padding: 14px;
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, transform 0.15s ease;
+}
+.m-item-card:hover { box-shadow: 0 4px 14px rgba(17, 24, 39, 0.1); transform: translateY(-1px); }
+
+/* ---- 移动端适配 ---- */
+@media (max-width: 768px) {
+  .m-page { padding: 12px 12px 76px; }
+  .m-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+  .el-dialog { width: 92% !important; }
+  .m-hide-mobile { display: none !important; }
+}
+
+/* 移动端底部 Tab */
+.m-bottom-bar {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  display: none;
+  background: var(--m-card);
+  border-top: 1px solid var(--m-border);
+  padding: 4px 0 max(4px, env(safe-area-inset-bottom));
+  z-index: 100;
+}
+.m-bottom-bar .tab {
+  flex: 1;
+  display: flex; flex-direction: column; align-items: center;
+  gap: 2px; padding: 6px 0;
+  color: var(--m-text2); font-size: 11px; cursor: pointer;
+  text-decoration: none;
+}
+.m-bottom-bar .tab.active { color: var(--el-color-primary); }
+@media (max-width: 768px) {
+  .m-bottom-bar { display: flex; }
+}
+
+/* 滚动条 */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #c9cdd4; border-radius: 4px; }
+html.dark ::-webkit-scrollbar-thumb { background: #333c46; }
