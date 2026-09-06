@@ -18,6 +18,26 @@
 - 📱 **移动端**：响应式 + PWA，手机"添加到主屏幕"即可像 App 使用
 - 🌙 深色模式 / 🎨 多主题色 / 🔒 可选密码保护 / 💾 数据库备份下载与恢复
 
+## 界面预览
+
+**总览**：资产统计、物品价值排行、分类价值图表、续费/到期提醒、最近动态
+![总览](docs/screenshots/dashboard.png)
+
+**物品列表**：分类/状态/位置/标签多维筛选，卡片与表格双视图，批量操作
+![物品列表](docs/screenshots/items.png)
+
+**物品详情**：价值走势折线图、价值/购买/售出/使用四类记录，图片与凭证管理
+![物品详情](docs/screenshots/item-detail.png)
+
+**虚拟物品**：永久/单次/包月/包年四种类型，月均/次均花费一目了然
+![虚拟物品](docs/screenshots/virtual.png)
+
+**图库**：拍摄日期排序、引用追踪、系统图片保护、未使用一键清理
+![图库](docs/screenshots/gallery.png)
+
+**深色模式**：全站一键切换
+![深色模式](docs/screenshots/dashboard-dark.png)
+
 ## 快速部署（Docker）
 
 已发布镜像，NAS / 服务器一条命令即可运行（数据全部落在 `./data` 目录）：
