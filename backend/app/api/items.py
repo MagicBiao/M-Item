@@ -1,7 +1,7 @@
 """物品路由：列表筛选、批量操作、聚合详情、状态变更（含主/子级联）、挂靠。"""
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -45,33 +45,6 @@ def _thumb_map(db: Session, ids: list[int]) -> dict[int, str | None]:
     return result
 
 
-def _cost_map(db: Session, ids: list[int]) -> dict[int, float | None]:
-    if not ids:
-        return {}
-    result: dict[int, float | None] = {}
-    # 最新价值记录优先（物品价值 = 最新一次人为确定的价值）
-    vrecs = (
-        db.query(ValueRecord)
-        .filter(ValueRecord.item_id.in_(ids))
-        .order_by(ValueRecord.value_date.desc(), ValueRecord.id.desc())
-        .all()
-    )
-    for r in vrecs:
-        if r.item_id not in result:
-            result[r.item_id] = r.value
-    rows = (
-        db.query(PurchaseRecord)
-        .filter(PurchaseRecord.item_id.in_(ids), PurchaseRecord.record_type == "purchase")
-        .order_by(PurchaseRecord.record_date.desc(), PurchaseRecord.id.desc())
-        .all()
-    )
-    for rec in rows:
-        if rec.item_id not in result:
-            price = rec.final_price if rec.final_price is not None else values.auto_final_price(rec)
-            result[rec.item_id] = price
-    return result
-
-
 def _sale_map(db: Session, ids: list[int]) -> dict[int, float | None]:
     if not ids:
         return {}
@@ -90,7 +63,8 @@ def _sale_map(db: Session, ids: list[int]) -> dict[int, float | None]:
 
 
 def _row(db: Session, item: Item, paths: dict[int, str],
-         thumbs: dict, costs: dict, sales: dict, cat_names: dict, vprices: dict | None = None) -> dict:
+         thumbs: dict, costs: dict, sales: dict, cat_names: dict,
+         vprices: dict | None = None, has_children: bool = False) -> dict:
     return {
         "id": item.id,
         "name": item.name,
@@ -115,13 +89,14 @@ def _row(db: Session, item: Item, paths: dict[int, str],
             for t in item.tags
         ],
         "thumb_url": thumbs.get(item.id),
-        "has_children": item.id in _children_set(db, [item.id]),
+        "has_children": has_children,  # 由调用方批量查询传入，避免每行一次 SQL
         "updated_at": item.updated_at.isoformat() if item.updated_at else None,
     }
 
 
 def _virtual_price_map(db: Session, ids: list[int]) -> dict[int, dict]:
-    """包月 → 月均花费（元/月），单次 → 次均花费（元/次），供列表价格列展示。"""
+    """包月 → 月均花费（元/月），包年 → 年均（元/年），单次 → 次均花费（元/次）。
+    月/年按日历周期计算（首次充值日 → 今天的自然月/自然年数），与总成本的充值口径对应。"""
     if not ids:
         return {}
     recs = (
@@ -142,12 +117,15 @@ def _virtual_price_map(db: Session, ids: list[int]) -> dict[int, dict]:
     today = date.today()
     result: dict[int, dict] = {}
     for iid, a in agg.items():
-        if vtypes.get(iid) in ("monthly", "yearly"):
-            days = max((today - a["first"]).days, 30) if a["first"] else 30
+        first = a["first"]
+        if vtypes.get(iid) in ("monthly", "yearly") and first:
+            # 经历的自然月数：同月内按 1 个月计（如 3/2 → 3/15 = 1 个月）
+            months = (today.year - first.year) * 12 + (today.month - first.month) + 1
             if vtypes.get(iid) == "monthly":
-                result[iid] = {"value": round(a["total"] / max(1, round(days / 30)), 2), "unit": "/月"}
+                result[iid] = {"value": round(a["total"] / max(1, months), 2), "unit": "/月"}
             else:
-                result[iid] = {"value": round(a["total"] / max(1, round(days / 365)), 2), "unit": "/年"}
+                years = today.year - first.year + 1
+                result[iid] = {"value": round(a["total"] / max(1, years), 2), "unit": "/年"}
         elif vtypes.get(iid) == "onetime":
             result[iid] = {"value": round(a["total"] / max(a["count"], 1), 2), "unit": "/次"}
     return result
@@ -167,6 +145,12 @@ def _validate_refs(db: Session, category_id, location_id):
         raise HTTPException(400, "位置不存在")
 
 
+def _validate_tags(db: Session, tag_ids: list[int]):
+    ids = set(tag_ids or [])
+    if ids and db.query(Tag.id).filter(Tag.id.in_(ids)).count() != len(ids):
+        raise HTTPException(400, "存在不存在的标签")
+
+
 @router.get("")
 def list_items(
     db: Session = Depends(get_db),
@@ -178,13 +162,15 @@ def list_items(
     item_type: str | None = None,
     parent: str | None = None,  # "top" 只看顶层物品
     sort: str = "updated",
-    page: int = 1,
-    page_size: int = 60,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(60, ge=1, le=200),
 ):
     q = db.query(Item)
     if keyword:
-        q = q.filter(or_(Item.name.contains(keyword), Item.sn_code.contains(keyword),
-                         Item.notes.contains(keyword)))
+        # autoescape 转义 %/_，避免搜索这些字符时语义错误
+        q = q.filter(or_(Item.name.contains(keyword, autoescape=True),
+                         Item.sn_code.contains(keyword, autoescape=True),
+                         Item.notes.contains(keyword, autoescape=True)))
     if status:
         q = q.filter(Item.status == status)
     if item_type:
@@ -198,37 +184,46 @@ def list_items(
     if tag_id:
         q = q.join(ItemTag, ItemTag.item_id == Item.id).filter(ItemTag.tag_id == tag_id)
 
-    order = {
-        "updated": Item.updated_at.desc(),
-        "name": Item.name.asc(),
-        "price": Item.purchase_price.desc(),
-        "purchase_date": Item.purchase_date.desc(),
-    }.get(sort, Item.updated_at.desc())
+    costs_all = None
+    if sort == "price":
+        # 按计算后的当前价值排序（与列表"价格"列展示口径一致），Python 侧排序后手动分页。
+        # 家庭规模（数百条）无碍；物品上万时可改 SQL 窗口函数或物化价值列（v2 审阅 N9）
+        all_items = q.order_by(Item.updated_at.desc()).all()
+        costs_all = values.effective_cost_map(db, all_items)  # 展示口径统一走 values（N8）
+        all_items.sort(key=lambda it: -costs_all[it.id])
+        total = len(all_items)
+        items = all_items[(page - 1) * page_size: page * page_size]
+    else:
+        order = {
+            "updated": Item.updated_at.desc(),
+            "name": Item.name.asc(),
+            "purchase_date": Item.purchase_date.desc(),
+        }.get(sort, Item.updated_at.desc())
+        total = q.count()
+        items = q.order_by(order).offset((page - 1) * page_size).limit(page_size).all()
 
-    total = q.count()
-    items = q.order_by(order).offset((page - 1) * page_size).limit(page_size).all()
     ids = [i.id for i in items]
     paths = location_path_map(db)
     thumbs = _thumb_map(db, ids)
-    costs = _cost_map(db, ids)
+    costs = values.cost_map(db, ids)
     sales = _sale_map(db, ids)
     vprices = _virtual_price_map(db, ids)
     cat_names = {c.id: c.name for c in db.query(Category).all()}
     child_set = _children_set(db, ids)
-    rows = []
-    for it in items:
-        row = _row(db, it, paths, thumbs, costs, sales, cat_names, vprices)
-        row["has_children"] = it.id in child_set
-        rows.append(row)
+    rows = [
+        _row(db, it, paths, thumbs, costs, sales, cat_names, vprices,
+             has_children=it.id in child_set)
+        for it in items
+    ]
     return {"total": total, "items": rows}
 
 
 @router.get("/options")
-def item_options(db: Session = Depends(get_db), keyword: str | None = None, limit: int = 20):
+def item_options(db: Session = Depends(get_db), keyword: str | None = None, limit: int = Query(20, ge=1, le=100)):
     """选择器用的轻量搜索。"""
     q = db.query(Item)
     if keyword:
-        q = q.filter(Item.name.contains(keyword))
+        q = q.filter(Item.name.contains(keyword, autoescape=True))
     items = q.order_by(Item.updated_at.desc()).limit(limit).all()
     thumbs = _thumb_map(db, [i.id for i in items])
     return [
@@ -247,6 +242,7 @@ def create_item(
     parent_item_id: int | None = None,
 ):
     _validate_refs(db, body.category_id, body.location_id)
+    _validate_tags(db, body.tag_ids)
     data = body.model_dump(exclude={"tag_ids"})
     item = Item(**data)
     if body.item_type == "virtual" and body.virtual_type is None:
@@ -271,11 +267,13 @@ def get_item(item_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "物品不存在")
     paths = location_path_map(db)
     thumbs = _thumb_map(db, [item.id])
-    costs = _cost_map(db, [item.id])
+    costs = values.cost_map(db, [item.id])
     sales = _sale_map(db, [item.id])
     vprices = _virtual_price_map(db, [item.id])
     cat_names = {c.id: c.name for c in db.query(Category).all()}
-    return _row(db, item, paths, thumbs, costs, sales, cat_names, vprices)
+    has_children = item.id in _children_set(db, [item.id])
+    return _row(db, item, paths, thumbs, costs, sales, cat_names, vprices,
+                has_children=has_children)
 
 
 @router.get("/{item_id}/full")
@@ -415,6 +413,7 @@ def update_item(item_id: int, body: ItemIn, db: Session = Depends(get_db)):
     if not item:
         raise HTTPException(404, "物品不存在")
     _validate_refs(db, body.category_id, body.location_id)
+    _validate_tags(db, body.tag_ids)
     for k, v in body.model_dump(exclude={"tag_ids"}).items():
         setattr(item, k, v)
     if body.item_type == "virtual" and body.virtual_type is None:
@@ -478,6 +477,7 @@ def batch_operate(body: BatchIn, db: Session = Depends(get_db)):
                 cascade.change_status(db, item, body.status)
                 count += 1
     elif body.action in ("tag", "untag"):
+        _validate_tags(db, body.tag_ids)
         for iid in ids:
             for tid in set(body.tag_ids):
                 exists = db.query(ItemTag).filter_by(item_id=iid, tag_id=tid).first()
@@ -498,10 +498,17 @@ def batch_operate(body: BatchIn, db: Session = Depends(get_db)):
         count = db.query(Item).filter(Item.id.in_(ids)).update(
             {"location_id": body.location_id}, synchronize_session=False)
     elif body.action == "delete":
+        # 先记录要删的子树，父子同选时跳过已删节点（避免重复计数/重复删除）
+        deleted: set[int] = set()
         for iid in ids:
+            if iid in deleted:
+                continue
             item = db.get(Item, iid)
             if item:
-                count += cascade.delete_subtree(db, item)
+                subtree = cascade.subtree_ids(db, item.id)
+                deleted.update(subtree)
+                cascade.delete_subtree(db, item)
+                count += len(subtree)
     db.commit()
     return {"ok": True, "count": count}
 

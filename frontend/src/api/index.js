@@ -9,8 +9,24 @@ http.interceptors.request.use((cfg) => {
   return cfg
 })
 
+// 图床文件（/files/...）走 <img>/<a> 标签时无法带请求头，
+// 启用密码保护后由这里统一给响应里的文件 URL 追加 ?token=
+const withFileToken = (url) => {
+  const t = localStorage.getItem('mitem_token')
+  if (!t || typeof url !== 'string' || !url.startsWith('/files/')) return url
+  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(t)}`
+}
+const rewriteFilesUrl = (data) => {
+  if (typeof data === 'string') return withFileToken(data)
+  if (Array.isArray(data)) return data.map(rewriteFilesUrl)
+  if (data && typeof data === 'object') {
+    for (const k of Object.keys(data)) data[k] = rewriteFilesUrl(data[k])
+  }
+  return data
+}
+
 http.interceptors.response.use(
-  (resp) => resp.data,
+  (resp) => rewriteFilesUrl(resp.data),
   (err) => {
     const msg = err.response?.data?.detail || err.message || '请求失败'
     if (err.response?.status === 401 && location.pathname !== '/login') {

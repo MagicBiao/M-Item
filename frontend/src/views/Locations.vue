@@ -79,9 +79,10 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { api } from '../api'
+import { confirmBox } from '../constants'
 
 const tree = ref([])
 const creating = ref(false)
@@ -145,7 +146,7 @@ async function save() {
 }
 
 async function del() {
-  await ElMessageBox.confirm(`删除位置「${form.name}」？（需先移走其中的物品和子位置）`, '确认', { type: 'warning' })
+  if (!await confirmBox(`删除位置「${form.name}」？（需先移走其中的物品和子位置）`, '确认', { type: 'warning' })) return
   await api.deleteLocation(form.id)
   ElMessage.success('已删除')
   Object.assign(form, { id: null })

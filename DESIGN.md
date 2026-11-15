@@ -168,8 +168,10 @@ M-Item/
 
 ## 七、验证记录
 
-- 后端冒烟测试 `scripts/smoke_test.py`：**99 项断言全部通过**（覆盖分类/标签/位置树、购买最终价计算与手动覆盖、日均价、使用记录双日期、子物品售出级联、订阅总成本与续费日、图片压缩/图标裁切/孤儿清理、批量操作、删除保护、设置读写、备份下载）
-- 前端 `npm run build` 通过；浏览器逐页实测（总览/列表/详情/分类/图库/待办/计划/深色模式）正常
+- 后端单元测试 `backend/tests/`（pytest）：**47 项断言全部通过**（价值计算与续费日期、级联与防环、密码哈希新旧格式、token、路径穿越/引用校验/记录编辑约束/登录限速、待办部分更新、迁移数据修复与悬空清理等 API 回归），CI 由 GitHub Actions 自动运行（pytest + 冒烟 + 前端构建）
+- 后端冒烟测试 `scripts/smoke_test.py`：**140 项断言全部通过**（覆盖分类/标签/位置树、购买最终价计算与手动覆盖、日均价、使用记录双日期、子物品售出级联、订阅总成本与续费日（动态日期）、图片压缩/图标裁切/孤儿清理、批量操作、删除保护、设置读写、备份下载、路径穿越拦截与上传大小限制）
+- 恢复链路实测：备份下载 → 恢复往返成功，恢复前自动快照落盘
+- 前端 `npm run build` 通过（element-plus 按需后主 chunk gzip 157KB）；浏览器逐页实测（总览/列表/详情/图库/计划 markdown 消毒/包年详情/对话框与消息提示）正常、无控制台错误
 - 移动端适配通过 CSS 断点实现（<768px 底部 Tab + 抽屉菜单）
 
 ## 八、变更记录
@@ -197,3 +199,21 @@ M-Item/
   19. 新增**价值记录**功能：物品详情"购买记录"后新增"价值记录"栏——左侧添加/查看记录（日期+价值+变动原因备注），右侧价值走势折线图；**物品价值计算使用最新价值记录，无记录时回落购入价格**，列表价格、物品价值/排行、总览统计、日均价全部同步该规则
   20. 图库新增**系统图片**标记：图片可"设为系统图片/取消系统标记"，系统图片显示橙色徽标、不可删除、不计入"未使用"统计、一键清理自动跳过（后端双重防护：孤儿检测排除 + 指定清理也跳过 + 删除接口 400 拦截）；旧库启动时自动补 is_system 列；价值记录列表列名"变动原因 / 备注"精简为"变动原因"；物品/虚拟物品列表视图切换按钮改为与新增按钮同尺寸
   21. 新增一键启动脚本 `start.bat`（Windows，GBK 编码避免中文乱码）/ `start.sh`（Linux/macOS）：首次运行自动建虚拟环境、装依赖、构建前端，之后一条命令启动并打开浏览器；README 精简为 4 张预览图并加入本地一键运行说明
+- **2026-11-15 代码审阅修复（依据 docs/CODE_REVIEW.md）**：
+  1. **[P0] 路径穿越**：SPA 托管与 `/files` 路由统一加 resolve + 目录约束，`../` 及编码变体一律 404；`/files` 图床纳入密码保护（Bearer 头或 `?token=` 供 `<img>` 标签，前端 axios 拦截器自动为 `/files/` URL 追加 token）
+  2. **[P1] 安全加固**：计划 markdown 渲染接入 DOMPurify（存储型 XSS）；密码改用 PBKDF2（60 万轮，旧哈希兼容校验）；登录失败 5 次锁定 120s；修改密码无条件轮换 token_secret（旧 token 全部失效，前端引导重新登录）；移除 CORS 全开中间件（生产同源部署、开发走 vite 代理）
+  3. **[P1] 数据库恢复**：integrity_check 结果实际读取判断、必需表要求全部存在、恢复后统一补跑 `run_migrations`（新建 core/migrations.py，与启动共用一条迁移路径）；恢复期间加锁；备份下载改用 sqlite backup API 出一致性快照
+  4. **[P2] 数据一致性**：SQLite 逐连接开启外键 PRAGMA；tag_ids/引用目标/图标图片/位置图片/待办物品全部写入前校验；主物品退出售出时子物品恢复为"随主售出"前状态；使用记录禁止改类型与状态字段；图片上传失败统一清理已写文件、单文件 20MB 上限、去重按产出形态区分（图标 256 方图 vs 普通图带缩略图 vs 文档）；删除计划清理附件引用；批量删除父子同选按子树去重
+  5. **[P2] 前端修复**：包年物品详情页显示续费卡与"添加充值"；凭证/发票按文件类型分桶（PDF→item_invoice）且不再重复渲染；复制买家信息在 HTTP 局域网回退 execCommand；表单默认日期改本地时区（todayLocal）；总览卡片顺序从设置接口读取（跨设备同步恢复）；图库预览索引用过滤后数组；筛选变化重置页码；多文件上传改串行队列；物品/虚拟切换清空已选
+  6. **[S1/S3] 结构优化**：价值计算三份实现归一为 values.cost_map / effective_cost_map；迁移收敛为 run_migrations 单一入口；修复列表 N+1（has_children 批量传入）
+  7. **[测试]**：新增 backend/tests（pytest 44 项：价值计算/级联/安全哈希/API 回归）+ GitHub Actions CI；冒烟测试日期断言改动态计算并新增安全回归（140 项）；修复级联日志 from_status 恒等于 to_status 的历史 bug（状态变更记录恢复真实审计语义）
+  8. **[其余]**：sw.js 改网络优先+离线壳；Dockerfile 加 HEALTHCHECK 并优先 npm ci；位置换父级自动重算编号；分类防环补 seen.add；搜索 LIKE 转义 %/_；分页参数上下限；售出金额口径改为"当前售出状态物品的最新一条售出记录"；虚拟月均/年均按日历月/年计算；价值排序与展示口径一致；Element Plus 图标保持全量注册（P3-39 仅完成 echarts 按需引入）
+- **2026-11-15 二轮审阅修复（依据 docs/CODE_REVIEW_v2.md）**：
+  1. **[P2-N1] 待办部分更新清空物品关联**：改用 `exclude_unset`（勾选完成只发 `{done:true}` 不再置空 item_id），`TodoUpdate.kind` 加 Literal 约束；补单测
+  2. **[恢复链路加固]**：恢复全流程纳入 `_restore_lock`（临时文件名加 uuid，并发恢复互不覆盖/直接 429）；备份下载临时文件同样加 uuid；**新增恢复前自动快照**（DATA_DIR/backups/pre-restore-*.db，保留最近 5 份，误恢复有后悔药）
+  3. **[N4] query token 只在 /files 路由声明**：API 路由依赖改回 `verify_auth`（仅 Bearer 头），OpenAPI 不再给所有端点加 token 查询参数，token 不进访问日志
+  4. **[迁移增强]**：新增历史数据修复——状态变更记录 from_status 恒等于 to_status 的坏数据按"前一条 to_status"回填（首条 in_use，幂等带守卫）；清理外键开启前遗留的悬空 item_tags/image_refs/todos.item_id
+  5. **[N12/S6 收尾] element-plus 按需引入**：unplugin-vue-components + ElementPlusResolver，App.vue 用 ElConfigProvider 配置中文 locale，ElMessage/ElMessageBox 样式手动引入；主 chunk 1.27MB → 468KB（gzip 410KB → 157KB）
+  6. **[S5 收尾] 统一请求层**：新增 `composables/useLoader.js`（序号守卫 + loading + onError），Items/Gallery/ItemDetail/PlanDetail 接入；详情页 404 自动跳回列表
+  7. **[可观测性]**：应用级 logging（登录失败/锁定、改密与 secret 轮换、备份恢复、上传失败清理），NAS 上 docker logs 可直接看到线索；限速为全局计数的取舍已在代码注释注明（N7）
+  8. **[其余]**：sw.js 只缓存成功响应（N5）；.gitignore 改 `data-test*/`（N6）；LocationIn.name 补非空/长度校验（N11）；items 排序兜底复用 effective_cost_map（N8）；smoke/seed 脚本 httpx 加 trust_env=False（规避本机 NO_PROXY 环境问题）；CI 新增冒烟测试 job（起服务跑 140 项回归）

@@ -1,4 +1,5 @@
 """图床：上传、列表（含引用信息）、孤儿检测与清理。"""
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
@@ -9,9 +10,15 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.models import Category, Image, ImageRef, Item, Location, Plan
 from app.schemas import RefIn
-from app.services.images import delete_image_files, find_orphans, image_url, save_upload
+from app.services.images import (
+    delete_image_files, discard_written_files, find_orphans, image_url, save_upload,
+)
 
 router = APIRouter(prefix="/images", tags=["images"])
+
+logger = logging.getLogger("mitem.images")
+
+MAX_UPLOAD_SIZE = 20 * 1024 * 1024  # 单文件 20MB 上限，防止超大文件耗尽内存
 
 REF_LABELS = {
     "item_photo": "物品图片", "item_proof": "购买凭证", "item_invoice": "发票文件",
@@ -71,18 +78,27 @@ def upload_images(
     system: bool = Query(False, description="标记为系统图片（不可删除、不参与孤儿清理）"),
     db: Session = Depends(get_db),
 ):
+    written: list[str] = []  # 本次请求写入的文件，失败时统一清理（DB 回滚不留孤儿）
     out = []
-    for f in files:
-        try:
-            data = f.file.read()
-            img = save_upload(db, f.filename, data, mode=mode)
+    try:
+        for f in files:
+            data = f.file.read(MAX_UPLOAD_SIZE + 1)
+            if len(data) > MAX_UPLOAD_SIZE:
+                raise ValueError(f"文件 {f.filename} 超过 20MB 大小限制")
+            img = save_upload(db, f.filename, data, mode=mode, written=written)
             if system and not img.is_system:
                 img.is_system = True
             out.append(_image_out(db, img, with_refs=False))
-        except ValueError as e:
-            raise HTTPException(400, str(e))
-        except Exception:
-            raise HTTPException(400, f"文件 {f.filename} 处理失败")
+    except ValueError as e:
+        db.rollback()
+        discard_written_files(written)
+        logger.warning("上传失败已回滚并清理 %s 个文件：%s", len(written), e)
+        raise HTTPException(400, str(e))
+    except Exception:
+        db.rollback()
+        discard_written_files(written)
+        logger.exception("上传处理异常，已回滚并清理 %s 个文件", len(written))
+        raise HTTPException(400, "文件处理失败")
     db.commit()
     return out
 
@@ -182,11 +198,25 @@ def delete_image(image_id: int, db: Session = Depends(get_db)):
 
 # ---- 引用管理：把上传好的图片挂到实体上 ----
 
+def _ref_target_exists(db: Session, ref_type: str, ref_id: int) -> bool:
+    if ref_type.startswith("item_"):
+        return db.get(Item, ref_id) is not None
+    if ref_type == "category_icon":
+        return db.get(Category, ref_id) is not None
+    if ref_type == "location_image":
+        return db.get(Location, ref_id) is not None
+    if ref_type == "plan_attachment":
+        return db.get(Plan, ref_id) is not None
+    return False
+
+
 @router.post("/refs")
 def create_ref(body: RefIn, db: Session = Depends(get_db)):
     img = db.get(Image, body.image_id)
     if not img:
         raise HTTPException(404, "图片不存在")
+    if not _ref_target_exists(db, body.ref_type, body.ref_id):
+        raise HTTPException(400, "引用目标不存在")
     exists = db.query(ImageRef).filter_by(
         image_id=body.image_id, ref_type=body.ref_type, ref_id=body.ref_id).first()
     if exists:

@@ -103,7 +103,7 @@
           <el-input v-model="pwd.old" type="password" show-password />
         </el-form-item>
         <el-form-item label="新密码">
-          <el-input v-model="pwd.new1" type="password" show-password placeholder="至少 4 位" />
+          <el-input v-model="pwd.new1" type="password" show-password placeholder="至少 6 位" />
         </el-form-item>
         <el-form-item label="确认密码">
           <el-input v-model="pwd.new2" type="password" show-password />
@@ -120,10 +120,10 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { Download } from '@element-plus/icons-vue'
 import { api } from '../api'
-import { fmtSize, THEME_COLORS } from '../constants'
+import { confirmBox, fmtSize, THEME_COLORS, todayLocal } from '../constants'
 import { useSettingsStore } from '../stores/settings'
 
 const settings = useSettingsStore()
@@ -150,9 +150,9 @@ onMounted(async () => {
 })
 
 async function cleanupOrphans() {
-  await ElMessageBox.confirm(
+  if (!await confirmBox(
     `将永久删除 ${gallery.orphan_count} 张未使用图片，删除后不可恢复。`,
-    '清理确认', { type: 'warning', confirmButtonText: '删除' })
+    '清理确认', { type: 'warning', confirmButtonText: '删除' })) return
   const r = await api.cleanupImages(null)
   ElMessage.success(`已清理 ${r.deleted} 张`)
   Object.assign(gallery, await api.imageStats())
@@ -186,11 +186,13 @@ async function toggleAuth(v) {
 }
 
 async function savePwd() {
-  if (pwd.new1.length < 4) return ElMessage.warning('密码至少 4 位')
+  if (pwd.new1.length < 6) return ElMessage.warning('密码至少 6 位')
   if (pwd.new1 !== pwd.new2) return ElMessage.warning('两次输入不一致')
   await api.setPassword({ old_password: pwd.old || undefined, new_password: pwd.new1 })
-  ElMessage.success('密码已保存')
-  hasPassword.value = true
+  // 改密后旧 token 全部失效（后端轮换 secret），需用新密码重新登录
+  localStorage.removeItem('mitem_token')
+  ElMessage.success('密码已保存，请用新密码重新登录')
+  setTimeout(() => { location.href = '/login' }, 1200)
   pwdVisible.value = false
   pwd.old = pwd.new1 = pwd.new2 = ''
 }
@@ -200,18 +202,22 @@ async function backup() {
   const resp = await fetch('/api/settings/backup', {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   })
+  if (!resp.ok) {
+    ElMessage.error('备份下载失败，请重新登录后再试')
+    return
+  }
   const blob = await resp.blob()
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
-  a.download = `mitem-backup-${new Date().toISOString().slice(0, 10)}.db`
+  a.download = `mitem-backup-${todayLocal()}.db`
   a.click()
   URL.revokeObjectURL(a.href)
 }
 
 async function doRestore({ file }) {
-  await ElMessageBox.confirm(
+  if (!await confirmBox(
     '将用备份文件覆盖当前全部数据（物品、记录、设置等），不可撤销。确定继续？',
-    '恢复数据库', { type: 'warning', confirmButtonText: '覆盖恢复' })
+    '恢复数据库', { type: 'warning', confirmButtonText: '覆盖恢复' })) return
   const fd = new FormData()
   fd.append('file', file)
   const token = localStorage.getItem('mitem_token')

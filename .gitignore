@@ -1,13 +1,17 @@
 # 运行时数据
 backend/data/
 data/
-data-test/
+data-test*/
 backups/
 uvicorn.log
 *.log
 
 # 本地工具
 .zcode/
+.pytest_cache/
+
+# 内部审阅文档（不随仓库公开）
+docs/CODE_REVIEW*.md
 
 # Python
 __pycache__/

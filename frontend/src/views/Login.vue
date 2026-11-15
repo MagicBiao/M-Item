@@ -25,7 +25,18 @@ const loading = ref(false)
 
 onMounted(async () => {
   const s = await api.authStatus()
-  if (!s.enabled) router.replace('/')
+  if (!s.enabled) { router.replace('/'); return }
+  // 已持 token 时静默校验一次，有效则直接进入系统
+  const token = localStorage.getItem('mitem_token')
+  if (token) {
+    try {
+      const resp = await fetch('/api/settings', {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (resp.ok) { router.replace('/'); return }
+      localStorage.removeItem('mitem_token')  // 失效 token 清掉
+    } catch { /* 网络异常留在登录页 */ }
+  }
 })
 
 async function doLogin() {

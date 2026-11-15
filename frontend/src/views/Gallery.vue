@@ -3,11 +3,11 @@
     <div class="m-toolbar">
       <h3 class="m-title" style="margin:0"><el-icon><Picture /></el-icon> 图库管理</h3>
       <div style="flex:1" />
-      <el-radio-group v-model="sort" size="small" @change="load">
+      <el-radio-group v-model="sort" size="small" @change="search">
         <el-radio-button value="taken">按拍摄日期</el-radio-button>
         <el-radio-button value="added">按添加日期</el-radio-button>
       </el-radio-group>
-      <el-radio-group v-model="filter" size="small" @change="load">
+      <el-radio-group v-model="filter" size="small" @change="search">
         <el-radio-button value="all">全部</el-radio-button>
         <el-radio-button value="orphan">
           未使用{{ stats ? ` (${stats.orphan_count})` : '' }}
@@ -29,8 +29,8 @@
 
     <div class="gal-grid">
       <div v-for="img in images" :key="img.id" class="m-card gal-item">
-        <el-image v-if="!img.is_doc" :src="img.thumb_url" :preview-src-list="urls"
-                  :initial-index="images.indexOf(img)" fit="cover"
+        <el-image v-if="!img.is_doc" :src="img.thumb_url" :preview-src-list="picUrls"
+                  :initial-index="picUrls.indexOf(img.url)" fit="cover"
                   class="gal-pic" preview-teleported hide-on-click-modal>
           <template #placeholder>
             <div class="gal-pic gal-loading"><el-icon><Loading /></el-icon></div>
@@ -73,9 +73,10 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api } from '../api'
-import { fmtSize } from '../constants'
+import { confirmBox, fmtSize } from '../constants'
+import { useLoader } from '../composables/useLoader'
 
 const images = ref([])
 const total = ref(0)
@@ -83,27 +84,39 @@ const stats = ref(null)
 const sort = ref('taken')
 const filter = ref('all')
 const page = ref(1)
-const urls = computed(() => images.value.filter((i) => !i.is_doc).map((i) => i.url))
+// 预览列表与索引都用过滤掉 PDF 后的 URL，避免存在 PDF 时点图跳错
+const picUrls = computed(() => images.value.filter((i) => !i.is_doc).map((i) => i.url))
+
+const { run: runLoad } = useLoader({
+  fetch: () => api.listImages({ sort: sort.value, filter: filter.value, page: page.value, page_size: 60 }),
+  apply: (data) => {
+    images.value = data.images
+    total.value = data.total
+  },
+})
 
 async function load() {
-  const data = await api.listImages({ sort: sort.value, filter: filter.value, page: page.value, page_size: 60 })
-  images.value = data.images
-  total.value = data.total
+  await runLoad()
   stats.value = await api.imageStats()
+}
+
+function search() {
+  page.value = 1  // 排序/筛选变化回到第一页
+  load()
 }
 
 async function cleanupAll() {
   const { orphan_count: n, orphan_size: size } = stats.value
-  await ElMessageBox.confirm(
+  if (!await confirmBox(
     `将永久删除 ${n} 张未使用图片（${fmtSize(size)}），删除后不可恢复。`,
-    '清理确认', { type: 'warning', confirmButtonText: '删除' })
+    '清理确认', { type: 'warning', confirmButtonText: '删除' })) return
   const r = await api.cleanupImages(null)
   ElMessage.success(`已清理 ${r.deleted} 张`)
   load()
 }
 
 async function delOne(img) {
-  await ElMessageBox.confirm(`删除「${img.original_name}」？文件将一并删除。`, '确认', { type: 'warning' })
+  if (!await confirmBox(`删除「${img.original_name}」？文件将一并删除。`, '确认', { type: 'warning' })) return
   await api.deleteImage(img.id)
   load()
 }

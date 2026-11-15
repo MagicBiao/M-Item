@@ -45,9 +45,10 @@
           售出金额
           <el-tooltip placement="top" effect="dark">
             <template #content>
-              所有已售出物品的最终到账合计：<br />
-              成交价 − 平台抽成 − 我方运费（到付为 0）− 退款给对方，<br />
-              子物品随主物品售出的记录不重复计算。
+              当前处于"售出"状态物品的到账合计：<br />
+              按每个物品最新一条售出记录计算<br />
+              （成交价 − 抽成 − 我方运费 − 退款给对方），<br />
+              改回其他状态的物品不再计入。
             </template>
             <el-icon class="q"><QuestionFilled /></el-icon>
           </el-tooltip>
@@ -132,7 +133,7 @@
             {{ subTagText(s) }}
           </el-tag>
         </div>
-            <el-empty v-if="!d.subscriptions.length" description="没有开启自动续费的订阅" :image-size="60" />
+            <el-empty v-if="!d.subscriptions.length" description="没有在用状态的单次/包月/包年虚拟物品" :image-size="60" />
           </template>
 
           <!-- 最近动态 -->
@@ -180,10 +181,16 @@
 
 <script setup>
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import { BarChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import { api } from '../api'
 import { STATUS, fmtMoney } from '../constants'
 import StatusTag from '../components/StatusTag.vue'
+
+// echarts 按需注册（分类价值柱状图只用到这些模块）
+echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 const DEFAULT_ORDER = ['latest', 'rank', 'category', 'renew', 'activity', 'todo']
 const d = ref(null)
@@ -194,18 +201,22 @@ let chart = null
 let catEl = null
 function setCatRef(el) { catEl = el }  // v-for 内的 ref 需用函数式获取元素
 
-function loadOrder() {
+async function loadOrder() {
+  // 服务端保存的顺序优先（dashboard.card_order 存在 settings 表），其次本地缓存
+  let saved = null
   try {
-    const saved = d.value?.dashboard?.card_order?.length
-      ? d.value.dashboard.card_order
-      : JSON.parse(localStorage.getItem('mitem_dash_order') || 'null')
-    if (Array.isArray(saved)) {
-      // 以保存的顺序为准，补充后续新增的卡片 key
-      const valid = saved.filter((k) => DEFAULT_ORDER.includes(k))
-      for (const k of DEFAULT_ORDER) if (!valid.includes(k)) valid.push(k)
-      return valid
-    }
-  } catch { /* 忽略坏数据 */ }
+    const s = await api.getSettings()
+    saved = s?.dashboard?.card_order
+  } catch { /* 未登录等场景忽略 */ }
+  if (!Array.isArray(saved) || !saved.length) {
+    try { saved = JSON.parse(localStorage.getItem('mitem_dash_order') || 'null') } catch { saved = null }
+  }
+  if (Array.isArray(saved)) {
+    // 以保存的顺序为准，补充后续新增的卡片 key
+    const valid = saved.filter((k) => DEFAULT_ORDER.includes(k))
+    for (const k of DEFAULT_ORDER) if (!valid.includes(k)) valid.push(k)
+    return valid
+  }
   return [...DEFAULT_ORDER]
 }
 
@@ -233,7 +244,7 @@ function onDrop(i) {
 
 onMounted(async () => {
   d.value = await api.dashboard()
-  order.value = loadOrder()
+  order.value = await loadOrder()
   await nextTick()  // 等卡片渲染完成后再初始化图表
   if (!catEl) return
   chart = echarts.init(catEl)

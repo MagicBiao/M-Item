@@ -69,16 +69,7 @@
 
         <el-divider style="margin:14px 0" />
         <div class="m-title"><el-icon><Ticket /></el-icon> 购买凭证 / 发票</div>
-        <div class="m-flex" style="flex-wrap:wrap;gap:8px;margin-bottom:10px">
-          <el-image v-for="p in full.images.proofs" :key="p.ref_id" :src="p.thumb_url"
-                    :preview-src-list="full.images.proofs.map(x => x.url)" fit="cover"
-                    class="m-thumb" preview-teleported />
-          <a v-for="p in full.images.invoices" :key="p.ref_id" :href="p.url" target="_blank"
-             class="m-empty-pic" style="width:76px;height:76px;flex-direction:column;text-decoration:none">
-            <el-icon :size="24"><Document /></el-icon>
-            <span style="font-size:11px">发票</span>
-          </a>
-        </div>
+        <!-- 缩略图与预览统一由 ImageUploader 渲染（图片可预览，PDF 为文件卡片），避免同一批凭证重复显示 -->
         <ImageUploader :model-value="[...full.images.proofs, ...full.images.invoices]" ref-type="item_proof"
                        :ref-id="id" hint="添加凭证/发票(PDF)"
                        @update:model-value="reloadProofs" />
@@ -100,8 +91,8 @@
           <p v-if="full.item.notes" style="margin:10px 0 0;white-space:pre-wrap" class="m-sub">{{ full.item.notes }}</p>
         </div>
 
-        <!-- 到期/续费提醒（单次/包月） -->
-        <div v-if="full.item.virtual_type === 'onetime' || full.item.virtual_type === 'monthly'" class="m-card m-card-pad">
+        <!-- 到期/续费提醒（单次/包月/包年） -->
+        <div v-if="['onetime', 'monthly', 'yearly'].includes(full.item.virtual_type)" class="m-card m-card-pad">
           <div class="m-title">
             <el-icon><Timer /></el-icon> {{ full.item.virtual_type === 'onetime' ? '到期提醒' : '订阅与续费' }}
           </div>
@@ -293,7 +284,7 @@
         <el-tab-pane :label="`子物品 (${full.children.length})`" name="children">
           <div class="m-toolbar">
             <el-button type="primary" size="small" :icon="Plus"
-                       @click="$router.push({ path: '/items/new', query: { parent_id: id } })">新建子物品</el-button>
+                       @click="$router.push({ path: childNewRoute, query: { parent_id: id } })">新建子物品</el-button>
             <el-button size="small" @click="attachVisible = true">挂靠已有物品</el-button>
           </div>
           <el-table :data="full.children" size="small">
@@ -454,16 +445,24 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { ArrowLeft, Plus } from '@element-plus/icons-vue'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import { LineChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import { api } from '../api'
+import { useLoader } from '../composables/useLoader'
 import {
-  STATUS, STATUS_OPTIONS, PRICING, RENEW_CYCLE, VIRTUAL_TYPE, fmtDate, fmtMoney,
+  STATUS, STATUS_OPTIONS, PRICING, RENEW_CYCLE, VIRTUAL_TYPE, confirmBox, fmtDate,
+  fmtMoney, todayLocal,
 } from '../constants'
 import StatusTag from '../components/StatusTag.vue'
 import ImageUploader from '../components/ImageUploader.vue'
 import ItemPicker from '../components/ItemPicker.vue'
+
+// echarts 按需注册（价值走势折线图只用到这些模块）
+echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 const route = useRoute()
 const router = useRouter()
@@ -472,8 +471,10 @@ const full = ref(null)
 const parentSold = computed(() => full.value?.parent?.status === 'sold')
 const listRoute = computed(() => (full.value?.item.item_type === 'virtual' ? '/virtual' : '/items'))
 const listLabel = computed(() => (full.value?.item.item_type === 'virtual' ? '虚拟物品列表' : '物品列表'))
-const isRecharge = computed(() => ['monthly', 'onetime'].includes(full.value?.item.virtual_type))
+const isRecharge = computed(() => ['monthly', 'yearly', 'onetime'].includes(full.value?.item.virtual_type))
 const isOnetime = computed(() => full.value?.item.virtual_type === 'onetime')
+const childNewRoute = computed(() =>
+  full.value?.item.item_type === 'virtual' ? '/virtual/new' : '/items/new')
 const remindText = computed(() => {
   const days = full.value?.value.next_renewal_days
   if (days == null) return ''
@@ -541,7 +542,7 @@ function openValuation(row) {
   editingValId.value = row?.id ?? null
   valForm.value = row
     ? { value_date: row.value_date, value: row.value, notes: row.notes }
-    : { value_date: new Date().toISOString().slice(0, 10), value: null, notes: '' }
+    : { value_date: todayLocal(), value: null, notes: '' }
   valVisible.value = true
 }
 
@@ -556,7 +557,7 @@ async function saveValuation() {
 }
 
 async function delValuation(row) {
-  await ElMessageBox.confirm('删除这条价值记录？价值计算将回退到之前的基准。', '确认')
+  if (!await confirmBox('删除这条价值记录？价值计算将回退到之前的基准。', '确认')) return
   await api.deleteValuation(row.id)
   await load()
   updateValChart()
@@ -579,8 +580,19 @@ const warrantyStyle = computed(() => {
   return 'color:var(--el-color-success)'
 })
 
-async function load() {
-  full.value = await api.getItemFull(id.value)
+// 详情加载：序号守卫防止快速切换物品时旧响应覆盖新物品；404 时跳回列表（S5）
+const { run: runLoad } = useLoader({
+  fetch: () => api.getItemFull(id.value),
+  apply: (data) => { full.value = data },
+  onError: (e) => {
+    if (e?.response?.status === 404) {
+      router.replace(listRoute.value)
+    }
+  },
+})
+
+function load() {
+  return runLoad()
 }
 
 async function reloadProofs() {
@@ -588,13 +600,13 @@ async function reloadProofs() {
 }
 
 function quickStatus(status) {
-  ElMessageBox.confirm(`将状态改为「${STATUS[status].label}」？`, '状态变更')
-    .then(async () => {
+  confirmBox(`将状态改为「${STATUS[status].label}」？`, '状态变更')
+    .then(async (ok) => {
+      if (!ok) return
       await api.setStatus(id.value, { status })
       ElMessage.success('已变更')
       load()
     })
-    .catch(() => {})
 }
 
 function openPurchase(type, row) {
@@ -606,7 +618,7 @@ function openPurchase(type, row) {
     is_cod: row.is_cod, shipping_fee: row.shipping_fee,
     final_price: row.final_price_manual ? row.final_price : null, notes: row.notes,
   } : {
-    record_type: type, title: '', record_date: new Date().toISOString().slice(0, 10),
+    record_type: type, title: '', record_date: todayLocal(),
     platform: '', account: '', price: 0, discount: 0, rebate: 0, ecards_used: 0,
     is_cod: false, shipping_fee: 0, final_price: null, notes: '',
   }
@@ -624,7 +636,7 @@ async function savePurchase() {
 }
 
 async function delPurchase(row) {
-  await ElMessageBox.confirm('删除这条记录？', '确认')
+  if (!await confirmBox('删除这条记录？', '确认')) return
   await api.deletePurchase(row.id)
   load()
 }
@@ -638,7 +650,7 @@ function openSale(row) {
     refunded_to_buyer: row.refunded_to_buyer, has_dispute: row.has_dispute,
     final_price: row.final_price_manual ? row.final_price : null, notes: row.notes,
   } : {
-    sale_date: new Date().toISOString().slice(0, 10), channel: '', account: '',
+    sale_date: todayLocal(), channel: '', account: '',
     buyer_info: '', deal_price: 0, is_cod: false, shipping_fee: 0, commission: 0,
     refunded_to_buyer: 0, has_dispute: false, final_price: null, notes: '',
   }
@@ -656,7 +668,7 @@ async function saveSale() {
 }
 
 async function delSale(row) {
-  await ElMessageBox.confirm('删除这条售出记录？（不会自动恢复物品状态，可手动改回）', '确认')
+  if (!await confirmBox('删除这条售出记录？（不会自动恢复物品状态，可手动改回）', '确认')) return
   await api.deleteSale(row.id)
   load()
 }
@@ -664,8 +676,7 @@ async function delSale(row) {
 function openUsage(action) {
   usageForm.value = {
     action, count_delta: 1, to_status: null,
-    display_date: new Date().toISOString().slice(0, 10),
-    record_date: new Date().toISOString().slice(0, 10), notes: '',
+    display_date: todayLocal(), record_date: todayLocal(), notes: '',
   }
   usageVisible.value = true
 }
@@ -678,7 +689,7 @@ async function saveUsage() {
 }
 
 async function delUsage(u) {
-  await ElMessageBox.confirm('删除这条使用记录？次数会同步回退。', '确认')
+  if (!await confirmBox('删除这条使用记录？次数会同步回退。', '确认')) return
   await api.deleteUsage(u.id)
   load()
 }
@@ -698,15 +709,31 @@ async function detach(row) {
 }
 
 async function del() {
-  await ElMessageBox.confirm('删除该物品（含全部子物品与记录）？相关图片将进入图库待清理。', '警告', { type: 'warning' })
+  if (!await confirmBox('删除该物品（含全部子物品与记录）？相关图片将进入图库待清理。', '警告', { type: 'warning' })) return
   await api.deleteItem(id.value)
   ElMessage.success('已删除')
-  router.push('/items')
+  router.push(listRoute.value)
 }
 
-function copyText(text) {
-  navigator.clipboard.writeText(text)
-  ElMessage.success('已复制')
+async function copyText(text) {
+  // HTTP 局域网部署（非安全上下文）下 navigator.clipboard 不存在，回退 execCommand
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      ta.remove()
+    }
+    ElMessage.success('已复制')
+  } catch {
+    ElMessage.warning('复制失败，请手动选择复制')
+  }
 }
 
 watch(id, load)

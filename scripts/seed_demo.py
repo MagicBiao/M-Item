@@ -1,10 +1,12 @@
 """填充演示数据（可重复运行前先清空 data/mitem.db）。"""
 import io
+import sys
 
 import httpx
 from PIL import Image, ImageDraw
 
-c = httpx.Client(base_url="http://127.0.0.1:8000", timeout=30)
+c = httpx.Client(base_url=sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000",
+                 timeout=30, trust_env=False)
 
 
 def img_data(color):

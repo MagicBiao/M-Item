@@ -1,3 +1,5 @@
+import { ElMessageBox } from 'element-plus'
+
 export const STATUS = {
   in_use: { label: '在用', type: 'success', color: '#67C23A' },
   idle: { label: '闲置', type: 'info', color: '#909399' },
@@ -48,6 +50,18 @@ export const fmtMoney = (v) =>
   v === null || v === undefined ? '—' : `¥${Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`
 
 export const fmtDate = (s) => (s ? String(s).slice(0, 10) : '—')
+
+// 本地时区的"今天"（YYYY-MM-DD）。toISOString() 按 UTC 取值，
+// 东八区每天 0-8 点会错成昨天，表单默认日期统一用这里
+export const todayLocal = () => {
+  const d = new Date()
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+// 统一确认框：点取消返回 false 而不是抛 unhandled rejection
+export const confirmBox = (msg, title = '确认', opts = {}) =>
+  ElMessageBox.confirm(msg, title, opts).then(() => true).catch(() => false)
 
 export const fmtSize = (n) => {
   if (!n) return '0 B'

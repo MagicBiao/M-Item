@@ -1,21 +1,63 @@
 """设置：外观/图像参数/密码保护/数据库备份下载与恢复。"""
 import datetime
+import logging
 import os
+import sqlite3
+import threading
+from pathlib import Path
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
-from app.core.config import DB_PATH, VERSION
+from app.core.config import DATA_DIR, DB_PATH, VERSION
 from app.core.database import get_db, reset_engine
+from app.core.migrations import run_migrations
 from app.core.security import hash_password, verify_password
 from app.models import Base, Image
 from app.schemas import PasswordIn, SettingsIn
-from app.services.settings import ensure_auth_secret, get_setting, put_setting
+from app.services.settings import get_setting, put_setting, rotate_auth_secret
 
 router = APIRouter(prefix="/settings", tags=["settings"])
+
+logger = logging.getLogger("mitem.settings")
+
+_restore_lock = threading.Lock()  # 恢复全流程互斥（v2 审阅 N2）
+
+# 恢复前自动快照保留份数（误恢复的"后悔药"）
+PRERESTORE_KEEP = 5
+
+
+def _snapshot_db(target: Path) -> None:
+    """用 sqlite backup API 生成一致性快照（备份下载与恢复前备份共用）。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    src = sqlite3.connect(DB_PATH)
+    try:
+        dst = sqlite3.connect(target)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
+
+def _snapshot_backup_dir() -> Path:
+    return DATA_DIR / "backups"
+
+
+def _prune_pre_restore_backups() -> None:
+    """只保留最近 PRERESTORE_KEEP 份恢复前快照。"""
+    backups = sorted(_snapshot_backup_dir().glob("pre-restore-*.db"))
+    for old in backups[:-PRERESTORE_KEEP]:
+        try:
+            old.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 @router.get("")
@@ -47,9 +89,11 @@ def set_password(body: PasswordIn, db: Session = Depends(get_db)):
     cfg = get_setting(db, "auth")
     if cfg.get("password_hash") and not verify_password(body.old_password or "", cfg["password_hash"]):
         raise HTTPException(400, "旧密码不正确")
+    # 无条件轮换 token_secret：所有已签发 token 立即失效（防泄露场景下旧 token 继续有效）
     put_setting(db, "auth", {"password_hash": hash_password(body.new_password),
-                             "token_secret": ensure_auth_secret(db)})
+                             "token_secret": rotate_auth_secret(db)})
     db.commit()
+    logger.info("密码已修改，token_secret 已轮换（所有旧 token 失效）")
     return {"ok": True}
 
 
@@ -64,49 +108,76 @@ def toggle_auth(body: AuthToggle, db: Session = Depends(get_db)):
         raise HTTPException(400, "请先设置密码再开启密码保护")
     put_setting(db, "auth", {"enabled": body.enabled})
     db.commit()
+    logger.info("密码保护已%s", "开启" if body.enabled else "关闭")
     return {"ok": True}
 
 
 @router.get("/backup")
 def download_backup(db: Session = Depends(get_db)):
+    """先备份出一致性快照（sqlite backup API）再下载，避免流式传输期间有写入导致备份不一致。
+    临时名加 uuid 后缀：并发下载互不覆盖（v2 审阅 N3）。"""
     get_setting(db, "auth")  # 触发一次连接，确保库文件存在
+    tmp = DB_PATH.with_name(f"backup-{uuid4().hex}.tmp")
+    _snapshot_db(tmp)
     filename = f"mitem-backup-{datetime.date.today():%Y%m%d}.db"
-    return FileResponse(DB_PATH, filename=filename, media_type="application/octet-stream")
+    # 下载完成后删除临时快照
+    return FileResponse(tmp, filename=filename, media_type="application/octet-stream",
+                        background=BackgroundTask(tmp.unlink, True))
 
 
 @router.post("/restore")
 async def restore_backup(file: UploadFile = File(...), db: Session = Depends(get_db)):
-    """用上传的备份文件覆盖当前数据库。校验通过后释放连接、换文件、重建引擎。"""
+    """用上传的备份文件覆盖当前数据库。
+
+    全流程（写临时文件 → 三重校验 → 当前库自动快照 → 换文件 → 补迁移）都在
+    _restore_lock 内串行执行；并发恢复直接 429（v2 审阅 N2）。"""
+    if _restore_lock.locked():
+        raise HTTPException(429, "正在恢复数据库，请稍后再试")
     data = await file.read()
     if not data.startswith(b"SQLite format 3\x00"):
         raise HTTPException(400, "不是有效的 SQLite 数据库文件")
+    if len(data) > 500 * 1024 * 1024:
+        raise HTTPException(400, "备份文件过大（超过 500MB），请确认文件来源")
 
-    tmp = DB_PATH.with_suffix(".restore.tmp")
-    tmp.write_bytes(data)
-    check = create_engine(f"sqlite:///{tmp.as_posix()}")
-    try:
-        with check.connect() as conn:
-            conn.execute(text("PRAGMA integrity_check"))
-            found = conn.execute(text(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('items', 'settings')"
-            )).scalar()
-            if not found:
-                raise HTTPException(400, "备份文件缺少 M-Item 数据表，请确认文件来源")
-    except HTTPException:
+    with _restore_lock:
+        tmp = DB_PATH.with_name(f"restore-{uuid4().hex}.tmp")
+        tmp.write_bytes(data)
+        check = create_engine(f"sqlite:///{tmp.as_posix()}")
+        try:
+            with check.connect() as conn:
+                # integrity_check 结果必须实际读取判断（损坏的库返回非 ok）
+                integrity = conn.execute(text("PRAGMA integrity_check")).scalar()
+                if integrity != "ok":
+                    raise HTTPException(400, f"备份文件完整性校验未通过（{integrity}），无法恢复")
+                # 必需表必须全部存在
+                found = conn.execute(text(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('items', 'settings')"
+                )).scalar()
+                if found != 2:
+                    raise HTTPException(400, "备份文件缺少 M-Item 数据表，请确认文件来源")
+        except HTTPException:
+            check.dispose()
+            tmp.unlink(missing_ok=True)
+            raise
+        except Exception:
+            check.dispose()
+            tmp.unlink(missing_ok=True)
+            raise HTTPException(400, "备份文件损坏，无法读取")
         check.dispose()
-        tmp.unlink(missing_ok=True)
-        raise
-    except Exception:
-        check.dispose()
-        tmp.unlink(missing_ok=True)
-        raise HTTPException(400, "备份文件损坏，无法读取")
-    check.dispose()
 
-    db.close()          # 释放当前会话连接
-    reset_engine()      # 释放引擎文件锁
-    os.replace(tmp, DB_PATH)
-    from app.core.database import engine as new_engine  # reset 后的新引擎
-    Base.metadata.create_all(bind=new_engine)
+        db.close()          # 释放当前会话连接
+        reset_engine()      # 释放引擎文件锁
+        # 恢复前把当前库快照留档，误恢复可用它回滚（保留最近 5 份）
+        pre = _snapshot_backup_dir() / f"pre-restore-{datetime.datetime.now():%Y%m%d-%H%M%S}.db"
+        _snapshot_db(pre)
+        _prune_pre_restore_backups()
+        logger.info("恢复前已快照当前数据库 -> %s", pre.name)
+
+        os.replace(tmp, DB_PATH)
+        from app.core.database import engine as new_engine  # reset 后的新引擎
+        Base.metadata.create_all(bind=new_engine)  # 补建新版本才有的表
+        run_migrations(new_engine)                 # 补旧表缺列与数据迁移（与启动同一路径）
+    logger.info("数据库恢复完成（来源：上传备份）")
     return {"ok": True}
 
 

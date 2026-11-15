@@ -62,6 +62,10 @@ def update_purchase(rec_id: int, body: PurchaseIn, db: Session = Depends(get_db)
         raise HTTPException(404, "记录不存在")
     data = body.model_dump()
     rec.final_price_manual = data["final_price"] is not None
+    # record_type 不可切换（购买/充值口径不同）；日期留空保留原值
+    data.pop("record_type", None)
+    if data["record_date"] is None:
+        data.pop("record_date")
     for k, v in data.items():
         setattr(rec, k, v)
     if not rec.final_price_manual:
@@ -118,6 +122,8 @@ def update_sale(rec_id: int, body: SaleIn, db: Session = Depends(get_db)):
         raise HTTPException(404, "记录不存在")
     data = body.model_dump()
     data.pop("display_date", None)
+    if data["sale_date"] is None:
+        data.pop("sale_date")  # 日期留空保留原值
     rec.final_price_manual = data["final_price"] is not None
     if data["is_cod"]:
         data["shipping_fee"] = 0.0
@@ -206,8 +212,14 @@ def update_usage(rec_id: int, body: UsageIn, db: Session = Depends(get_db)):
     rec = db.get(UsageRecord, rec_id)
     if not rec:
         raise HTTPException(404, "记录不存在")
+    # 类型不可改：改类型会让 use_count/状态回退口径失真（次数漂移），删除后重建即可
+    if body.action and body.action != rec.action:
+        raise HTTPException(400, "使用记录类型不可修改，请删除后重新添加")
+    # 状态变更记录的状态字段不可改（改了不会同步 item.status，与创建路径不一致）
+    if rec.action == "status_change" and body.to_status and body.to_status != rec.to_status:
+        raise HTTPException(400, "状态变更记录的状态不可修改，请删除后重新记录")
     old_delta = rec.count_delta
-    for k in ("record_date", "display_date", "action", "from_status",
+    for k in ("record_date", "display_date", "from_status",
               "to_status", "count_delta", "notes"):
         v = getattr(body, k)
         if v is not None:

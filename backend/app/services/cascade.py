@@ -31,13 +31,31 @@ def subtree_ids(db: Session, item_id: int) -> list[int]:
     return [item_id] + descendant_ids(db, item_id)
 
 
-def _log_status(db: Session, item: Item, new_status: str, display_date: date | None, notes: str):
+def _log_status(db: Session, item_id: int, from_status: str | None,
+                to_status: str, display_date: date | None, notes: str):
+    """写状态变更使用记录。from/to 必须显式传入：调用点常先改对象状态再记日志，
+    依赖 item.status 会把 from_status 记成新状态（历史 bug）。"""
     db.add(UsageRecord(
-        item_id=item.id, record_date=date.today(),
+        item_id=item_id, record_date=date.today(),
         display_date=display_date or date.today(),
-        action="status_change", from_status=item.status, to_status=new_status,
+        action="status_change", from_status=from_status, to_status=to_status,
         notes=notes,
     ))
+
+
+def _status_before_sold(db: Session, item: Item) -> str:
+    """物品"变为售出"之前的状态：取最近一条 to_status=sold 记录的 from_status。"""
+    db.flush()  # autoflush=False：保证同事务内刚写入的记录可见
+    rec = (
+        db.query(UsageRecord)
+        .filter(UsageRecord.item_id == item.id, UsageRecord.action == "status_change",
+                UsageRecord.to_status == "sold")
+        .order_by(UsageRecord.id.desc())
+        .first()
+    )
+    if rec and rec.from_status and rec.from_status != "sold":
+        return rec.from_status
+    return "in_use"
 
 
 def change_status(db: Session, item: Item, new_status: str,
@@ -46,22 +64,30 @@ def change_status(db: Session, item: Item, new_status: str,
         return
     old = item.status
     item.status = new_status
-    _log_status(db, item, new_status, display_date, notes)
+    _log_status(db, item.id, old, new_status, display_date, notes)
     if new_status in UNAVAILABLE_STATUSES and old not in UNAVAILABLE_STATUSES:
         pass  # 不可用日期由 usage_records 推导，无需冗余存储
     if new_status == "sold":
         for child_id in descendant_ids(db, item.id):
             child = db.get(Item, child_id)
             if child and child.status != "sold":
+                prev = child.status
                 child.status = "sold"
                 child.sold_via_parent_id = item.id
-                _log_status(db, child, "sold", display_date, f"随主物品「{item.name}」售出")
+                _log_status(db, child.id, prev, "sold", display_date,
+                            f"随主物品「{item.name}」售出")
     elif old == "sold" and new_status != "sold":
-        # 主物品退出售出状态时，解除子物品的"随主售出"标记
+        # 主物品退出售出状态时，解除子物品的"随主售出"标记，并把子物品恢复为
+        # 它"随主售出"之前的状态（取最近一条 to_status=sold 记录的 from_status）
         for child_id in descendant_ids(db, item.id):
             child = db.get(Item, child_id)
             if child and child.sold_via_parent_id == item.id:
                 child.sold_via_parent_id = None
+                if child.status == "sold":
+                    prev = _status_before_sold(db, child)
+                    child.status = prev
+                    _log_status(db, child.id, "sold", prev, display_date,
+                                f"主物品「{item.name}」退出售出，恢复状态")
 
 
 def is_descendant(db: Session, ancestor_id: int, maybe_child_id: int) -> bool:
@@ -96,6 +122,9 @@ def archive_sale_records(db: Session, item_ids: list[int]) -> None:
 def delete_subtree(db: Session, item: Item) -> int:
     """递归删除物品子树。返回删除数量。图片引用移除，图片本体留给图库清理。"""
     ids = subtree_ids(db, item.id)
+    # 子树外的物品可能仍"随"本子树内的主物品售出（挂靠后移动过），先解除引用再删
+    db.query(Item).filter(Item.sold_via_parent_id.in_(ids)).update(
+        {"sold_via_parent_id": None}, synchronize_session=False)
     db.query(PurchaseRecord).filter(PurchaseRecord.item_id.in_(ids)).delete(synchronize_session=False)
     db.query(SaleRecord).filter(SaleRecord.item_id.in_(ids)).delete(synchronize_session=False)
     db.query(UsageRecord).filter(UsageRecord.item_id.in_(ids)).delete(synchronize_session=False)

@@ -48,9 +48,10 @@
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { api } from '../api'
+import { confirmBox } from '../constants'
 
 const tags = ref([])
 const visible = ref(false)
@@ -73,7 +74,7 @@ async function save() {
 }
 
 async function del(row) {
-  await ElMessageBox.confirm(`删除标签「${row.name}」？物品上的该标签会一并移除。`, '确认')
+  if (!await confirmBox(`删除标签「${row.name}」？物品上的该标签会一并移除。`, '确认')) return
   await api.deleteTag(row.id)
   load()
 }

@@ -119,11 +119,13 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { ArrowLeft, Plus } from '@element-plus/icons-vue'
 import { marked } from 'marked'
+import DOMPurify from 'dompurify'
 import { api } from '../api'
-import { fmtMoney } from '../constants'
+import { confirmBox, fmtMoney } from '../constants'
+import { useLoader } from '../composables/useLoader'
 import StatusTag from '../components/StatusTag.vue'
 import ItemPicker from '../components/ItemPicker.vue'
 
@@ -139,13 +141,26 @@ const newTask = ref('')
 const linkVisible = ref(false)
 const linkItemId = ref(null)
 
-const rendered = computed(() => marked.parse(content.value || '', { async: false }))
+// marked 不做消毒，必须过 DOMPurify 防存储型 XSS（计划正文可被任意写入）
+const rendered = computed(() =>
+  DOMPurify.sanitize(marked.parse(content.value || '', { async: false })))
 
-async function load() {
-  full.value = await api.getPlanFull(id.value)
-  title.value = full.value.plan.title
-  content.value = full.value.plan.content
-  status.value = full.value.plan.status
+// 详情加载：404（计划已删除）时跳回计划列表（S5）
+const { run: runLoad } = useLoader({
+  fetch: () => api.getPlanFull(id.value),
+  apply: (data) => {
+    title.value = data.plan.title
+    content.value = data.plan.content
+    status.value = data.plan.status
+    full.value = data
+  },
+  onError: (e) => {
+    if (e?.response?.status === 404) router.replace('/plans')
+  },
+})
+
+function load() {
+  return runLoad()
 }
 
 async function saveTitle() {
@@ -204,7 +219,7 @@ async function unlink(it) {
 }
 
 async function delPlan() {
-  await ElMessageBox.confirm('删除整个计划？（任务清单和关联关系会一并删除，物品不受影响）', '警告', { type: 'warning' })
+  if (!await confirmBox('删除整个计划？（任务清单和关联关系会一并删除，物品不受影响）', '警告', { type: 'warning' })) return
   await api.deletePlan(id.value)
   router.push('/plans')
 }

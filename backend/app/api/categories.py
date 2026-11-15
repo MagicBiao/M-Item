@@ -22,6 +22,7 @@ def _would_cycle(db: Session, cat_id: int, new_parent: int | None) -> bool:
     while cur is not None and cur not in seen:
         if cur == cat_id:
             return True
+        seen.add(cur)  # 防止数据已存在环时死循环
         parent = db.get(Category, cur)
         cur = parent.parent_id if parent else None
     return False
@@ -62,10 +63,16 @@ def category_tree(db: Session = Depends(get_db)):
     return fill(None)
 
 
+def _validate_icon_image(db: Session, icon_image_id):
+    if icon_image_id is not None and not db.get(Image, icon_image_id):
+        raise HTTPException(400, "图标图片不存在")
+
+
 @router.post("")
 def create_category(body: CategoryIn, db: Session = Depends(get_db)):
     if body.parent_id is not None and not db.get(Category, body.parent_id):
         raise HTTPException(400, "父分类不存在")
+    _validate_icon_image(db, body.icon_image_id)
     cat = Category(**body.model_dump())
     db.add(cat)
     db.flush()
@@ -83,6 +90,7 @@ def update_category(cat_id: int, body: CategoryIn, db: Session = Depends(get_db)
         raise HTTPException(400, "不能把分类挂到自己和自己的子分类下")
     if body.parent_id is not None and not db.get(Category, body.parent_id):
         raise HTTPException(400, "父分类不存在")
+    _validate_icon_image(db, body.icon_image_id)
     for k, v in body.model_dump().items():
         setattr(cat, k, v)
     _sync_icon_ref(db, cat)

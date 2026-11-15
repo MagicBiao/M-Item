@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -14,7 +15,7 @@ router = APIRouter(prefix="/todos", tags=["todos"])
 class TodoUpdate(BaseModel):
     title: str | None = None
     notes: str | None = None
-    kind: str | None = None
+    kind: Literal["want", "do"] | None = None  # v2 审阅 N10：约束取值
     item_id: int | None = None
     done: bool | None = None
 
@@ -43,8 +44,14 @@ def list_todos(db: Session = Depends(get_db), kind: str | None = None,
     ]
 
 
+def _validate_item_ref(db: Session, item_id: int | None):
+    if item_id is not None and not db.get(Item, item_id):
+        raise HTTPException(400, "关联的物品不存在")
+
+
 @router.post("")
 def create_todo(body: TodoIn, db: Session = Depends(get_db)):
+    _validate_item_ref(db, body.item_id)
     todo = Todo(**body.model_dump())
     db.add(todo)
     db.commit()
@@ -56,13 +63,16 @@ def update_todo(todo_id: int, body: TodoUpdate, db: Session = Depends(get_db)):
     todo = db.get(Todo, todo_id)
     if not todo:
         raise HTTPException(404, "待办不存在")
-    data = body.model_dump(exclude_none=False)
-    for k in ("title", "notes", "kind"):
-        if data[k] is not None:
-            setattr(todo, k, data[k])
+    # exclude_unset：部分更新只改请求里出现的字段（勾选完成只发 {done:true}），
+    # 否则缺省的 item_id=None 会把物品关联静默清空（v2 审阅 N1）
+    data = body.model_dump(exclude_unset=True)
     if "item_id" in data:
+        _validate_item_ref(db, data["item_id"])
         todo.item_id = data["item_id"]
-    if data["done"] is not None and data["done"] != todo.done:
+    for k in ("title", "notes", "kind"):
+        if data.get(k) is not None:
+            setattr(todo, k, data[k])
+    if data.get("done") is not None and data["done"] != todo.done:
         todo.done = data["done"]
         todo.done_at = datetime.now() if data["done"] else None
     db.commit()

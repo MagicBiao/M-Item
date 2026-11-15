@@ -3,16 +3,16 @@
     <div class="m-toolbar">
       <h3 class="m-title" style="margin:0 6px 0 0">{{ pageLabel }}</h3>
       <el-input v-model="filters.keyword" placeholder="搜索名称 / SN / 备注" clearable
-                style="width:200px" :prefix-icon="Search" @change="load" @clear="load" />
-      <el-select v-model="filters.status" placeholder="状态" clearable style="width:110px" @change="load">
+                style="width:200px" :prefix-icon="Search" @change="search" @clear="search" />
+      <el-select v-model="filters.status" placeholder="状态" clearable style="width:110px" @change="search">
         <el-option v-for="s in STATUS_OPTIONS" :key="s.value" :value="s.value" :label="s.label" />
       </el-select>
-      <CategoryTreeSelect v-model="filters.category_id" placeholder="分类" style="width:160px" @update:model-value="load" />
-      <LocationTreeSelect v-model="filters.location_id" placeholder="存放位置" style="width:160px" @update:model-value="load" />
-      <el-select v-model="filters.tag_id" placeholder="标签" clearable style="width:130px" @change="load">
+      <CategoryTreeSelect v-model="filters.category_id" placeholder="分类" style="width:160px" @update:model-value="search" />
+      <LocationTreeSelect v-model="filters.location_id" placeholder="存放位置" style="width:160px" @update:model-value="search" />
+      <el-select v-model="filters.tag_id" placeholder="标签" clearable style="width:130px" @change="search">
         <el-option v-for="t in tags" :key="t.id" :value="t.id" :label="t.name" />
       </el-select>
-      <el-checkbox v-model="filters.top" label="仅顶层" @change="load" />
+      <el-checkbox v-model="filters.top" label="仅顶层" @change="search" />
       <div style="flex:1" />
         <el-radio-group v-model="view">
           <el-radio-button value="card"><el-icon><Grid /></el-icon></el-radio-button>
@@ -146,10 +146,11 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { Search, Plus } from '@element-plus/icons-vue'
 import { api } from '../api'
-import { STATUS_OPTIONS, VIRTUAL_TYPE, fmtMoney } from '../constants'
+import { STATUS_OPTIONS, VIRTUAL_TYPE, confirmBox, fmtMoney } from '../constants'
+import { useLoader } from '../composables/useLoader'
 import StatusTag from '../components/StatusTag.vue'
 import CategoryTreeSelect from '../components/CategoryTreeSelect.vue'
 import LocationTreeSelect from '../components/LocationTreeSelect.vue'
@@ -182,6 +183,7 @@ watch(() => props.itemType, (v) => {
   filters.item_type = v
   filters.page = 1
   filters.category_id = null
+  clearSel()  // 实物/虚拟列表复用组件，切换时清空已选，防止批量操作误作用于另一类型
   load()
 })
 
@@ -193,13 +195,21 @@ const batchLocationId = ref(null)
 const batchTitle = computed(() =>
   ({ tag: '批量打标签', category: '移动到分类', location: '移动到位置', delete: '确认删除' }[batchDialog.value] || ''))
 
+const { run: runLoad } = useLoader({
+  fetch: () => api.listItems({ ...filters, parent: filters.top ? 'top' : undefined }),
+  apply: (data) => {
+    rows.value = data.items
+    total.value = data.total
+  },
+})
+
 async function load() {
-  const data = await api.listItems({
-    ...filters,
-    parent: filters.top ? 'top' : undefined,
-  })
-  rows.value = data.items
-  total.value = data.total
+  return runLoad()
+}
+
+function search() {
+  filters.page = 1  // 筛选变化回到第一页，避免结果集变小时看到空列表
+  load()
 }
 
 function onSizeChange() {
@@ -231,7 +241,7 @@ async function runBatch() {
   else if (action === 'category') await api.batch({ ids, action, category_id: batchCategoryId.value })
   else if (action === 'location') await api.batch({ ids, action, location_id: batchLocationId.value })
   else if (action === 'delete') {
-    await ElMessageBox.confirm(`确认删除 ${ids.length} 项（含子物品）？`, '警告', { type: 'warning' })
+    if (!await confirmBox(`确认删除 ${ids.length} 项（含子物品）？`, '警告', { type: 'warning' })) return
     await api.batch({ ids, action: 'delete' })
   }
   batchDialogVisible.value = false
@@ -240,7 +250,7 @@ async function runBatch() {
 }
 
 async function delOne(row) {
-  await ElMessageBox.confirm(`删除「${row.name}」？其子物品与记录将一并删除。`, '警告', { type: 'warning' })
+  if (!await confirmBox(`删除「${row.name}」？其子物品与记录将一并删除。`, '警告', { type: 'warning' })) return
   await api.deleteItem(row.id)
   ElMessage.success('已删除')
   load()

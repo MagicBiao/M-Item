@@ -9,7 +9,7 @@ _BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 APP_NAME = "M-Item"
 APP_NAME_ZH = "M物品管理系统"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 DATA_DIR = Path(os.environ.get("MITEM_DATA_DIR", str(_BACKEND_DIR / "data"))).resolve()
 FILES_DIR = DATA_DIR / "files"          # 静态文件根（/files 映射到此目录）

@@ -142,7 +142,7 @@ class SettingsIn(BaseModel):
 
 class PasswordIn(BaseModel):
     old_password: Optional[str] = None
-    new_password: str = Field(min_length=4, max_length=100)
+    new_password: str = Field(min_length=6, max_length=100)
 
 
 class LoginIn(BaseModel):

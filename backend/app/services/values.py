@@ -11,7 +11,9 @@ from datetime import date, timedelta
 
 from sqlalchemy.orm import Session
 
-from app.models import Item, PurchaseRecord, UsageRecord, UNAVAILABLE_STATUSES
+from app.models import (
+    Item, PurchaseRecord, UsageRecord, ValueRecord, UNAVAILABLE_STATUSES,
+)
 
 
 def today() -> date:
@@ -28,7 +30,6 @@ def sale_final_price(rec) -> float:
 
 
 def latest_value_record(item_id: int, db: Session) -> "ValueRecord | None":
-    from app.models import ValueRecord
     return (
         db.query(ValueRecord)
         .filter(ValueRecord.item_id == item_id)
@@ -56,6 +57,55 @@ def cost_basis(item: Item, db: Session) -> tuple[float, date | None]:
     if vr is not None:
         price = vr.value
     return price or 0.0, basis_date
+
+
+def cost_map(db: Session, ids: list[int]) -> dict[int, float | None]:
+    """批量成本基准（列表/统计用），口径与 cost_basis 一致：
+    最新价值记录 > 最新购买记录 final_price > None（缺购买链路时由调用方兜底）。
+    返回的 dict 覆盖所有传入 id（无记录的为 None）。"""
+    result: dict[int, float | None] = {i: None for i in ids}
+    if not ids:
+        return result
+    seen: set[int] = set()
+    vrecs = (
+        db.query(ValueRecord)
+        .filter(ValueRecord.item_id.in_(ids))
+        .order_by(ValueRecord.value_date.desc(), ValueRecord.id.desc())
+        .all()
+    )
+    for r in vrecs:
+        if r.item_id not in seen:
+            seen.add(r.item_id)
+            result[r.item_id] = r.value
+    rows = (
+        db.query(PurchaseRecord)
+        .filter(PurchaseRecord.item_id.in_(ids), PurchaseRecord.record_type == "purchase")
+        .order_by(PurchaseRecord.record_date.desc(), PurchaseRecord.id.desc())
+        .all()
+    )
+    for rec in rows:
+        if rec.item_id not in seen:
+            seen.add(rec.item_id)
+            result[rec.item_id] = (
+                rec.final_price if rec.final_price is not None else auto_final_price(rec)
+            )
+    return result
+
+
+def effective_cost_map(db: Session, items: list[Item]) -> dict[int, float]:
+    """批量"当前价值"（总览统计用）：cost_map 结果兜底
+    虚拟单次/包月/包年的充值汇总总成本，最后落到 item.purchase_price。"""
+    costs = cost_map(db, [i.id for i in items])
+    result: dict[int, float] = {}
+    for it in items:
+        c = costs.get(it.id)
+        if c is None:
+            if it.item_type == "virtual" and it.virtual_type in ("onetime", "monthly", "yearly"):
+                c = it.total_cost or 0.0
+            else:
+                c = it.purchase_price or 0.0
+        result[it.id] = c
+    return result
 
 
 def first_unavailable_date(item: Item, db: Session) -> date | None:

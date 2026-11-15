@@ -3,10 +3,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.api.items import _cost_map, _sale_map, _thumb_map
+from app.api.items import _sale_map, _thumb_map
 from app.core.database import get_db
-from app.models import Item, Plan, PlanItemLink, PlanTask
+from app.models import ImageRef, Item, Plan, PlanItemLink, PlanTask, REF_PLAN_ATTACH
 from app.schemas import PlanIn, PlanTaskIn
+from app.services.values import cost_map
 
 router = APIRouter(prefix="/plans", tags=["plans"])
 
@@ -63,7 +64,7 @@ def plan_full(plan_id: int, db: Session = Depends(get_db)):
     item_ids = [l.item_id for l in links]
     items = db.query(Item).filter(Item.id.in_(item_ids or [0])).all()
     thumbs = _thumb_map(db, item_ids)
-    costs = _cost_map(db, item_ids)
+    costs = cost_map(db, item_ids)
     sales = _sale_map(db, item_ids)
     item_rows = [
         {
@@ -113,6 +114,9 @@ def delete_plan(plan_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "计划不存在")
     db.query(PlanTask).filter(PlanTask.plan_id == plan_id).delete()
     db.query(PlanItemLink).filter(PlanItemLink.plan_id == plan_id).delete()
+    # 清理计划附件引用，否则这些图片永远不算孤儿、无法清理
+    db.query(ImageRef).filter(
+        ImageRef.ref_type == REF_PLAN_ATTACH, ImageRef.ref_id == plan_id).delete()
     db.delete(plan)
     db.commit()
     return {"ok": True}

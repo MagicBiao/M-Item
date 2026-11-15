@@ -1,9 +1,10 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import * as ElementPlusIconsVue from '@element-plus/icons-vue'
-import 'element-plus/dist/index.css'
+// element-plus 组件由 unplugin-vue-components 按需注册（见 vite.config.js）。
+// ElMessage / ElMessageBox 在脚本中显式调用、不走模板，需手动引入其样式
+import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/message-box/style/css'
 import 'element-plus/theme-chalk/dark/css-vars.css'
 import './styles/main.css'
 
@@ -14,7 +15,7 @@ import { useSettingsStore } from './stores/settings'
 const app = createApp(App)
 app.use(createPinia())
 app.use(router)
-app.use(ElementPlus, { locale: zhCn })
+// 图标体量小（每个都是一个小 SVG 组件），保留全量注册以保证模板可用
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) {
   app.component(name, comp)
 }

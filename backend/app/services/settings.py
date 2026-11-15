@@ -36,3 +36,9 @@ def ensure_auth_secret(db: Session) -> str:
     if not cfg.get("token_secret"):
         cfg = put_setting(db, "auth", {"token_secret": secrets.token_hex(32)})
     return cfg["token_secret"]
+
+
+def rotate_auth_secret(db: Session) -> str:
+    """无条件轮换 token_secret：修改密码时调用，使全部已签发 token 立即失效。"""
+    cfg = put_setting(db, "auth", {"token_secret": secrets.token_hex(32)})
+    return cfg["token_secret"]

@@ -44,12 +44,23 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue'])
 const uploading = ref(false)
 
-async function doUpload({ file }) {
+// el-upload multiple 会对每个文件并发触发 http-request，
+// 各自基于同一份 props.modelValue 追加会互相覆盖丢图，用队列串行执行
+let uploadQueue = Promise.resolve()
+
+function doUpload(opt) {
+  uploadQueue = uploadQueue.then(() => uploadOne(opt))
+}
+
+async function uploadOne({ file }) {
   uploading.value = true
   try {
+    // 购买凭证位上传的 PDF 归入发票引用（item_invoice），避免 PDF 进图片桶被当图片渲染
+    const rtype = props.refType === 'item_proof' && /\.pdf$/i.test(file.name || '')
+      ? 'item_invoice' : props.refType
     const [img] = await api.uploadImages([file], props.mode)
-    if (props.refType && props.refId) {
-      const ref = await api.addRef({ image_id: img.id, ref_type: props.refType, ref_id: props.refId })
+    if (rtype && props.refId) {
+      const ref = await api.addRef({ image_id: img.id, ref_type: rtype, ref_id: props.refId })
       emit('update:modelValue', [...props.modelValue, { ...img, ref_id: ref.id }])
     } else {
       emit('update:modelValue', [...props.modelValue, img])

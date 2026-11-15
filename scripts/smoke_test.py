@@ -10,7 +10,9 @@ import httpx
 from PIL import Image as PILImage
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
-client = httpx.Client(base_url=BASE, timeout=30)
+# trust_env=False：本机 NO_PROXY 含 [::1] 等异常值时 httpx 解析会崩（v2 审阅环境备注），
+# 本地回环地址本就不需要代理
+client = httpx.Client(base_url=BASE, timeout=30, trust_env=False)
 
 _passed = 0
 
@@ -55,6 +57,17 @@ print("== 1. 健康检查 ==")
 h = jget("/api/health")
 check(h["app"] == "M-Item", "应用名 M-Item")
 check(jget("/api/auth/status")["enabled"] in (True, False), "auth status 可访问")
+
+print("== 1.5 安全回归：路径穿越 / 上传限制 ==")
+# 注：httpx 会把裸 ../ 规范化掉，服务端防护用 URL 编码变体验证（裸路径可用 curl --path-as-is 验证）
+for p in ("/%2e%2e/%2e%2e/backend/app/main.py", "/..%2f..%2fbackend/app/main.py",
+          "/%2e%2e%2f%2e%2e%2fbackend/app/main.py", "/files/%2e%2e/%2e%2e/backend/app/main.py",
+          "/files/..%2f..%2fbackend%2fapp%2fmain.py"):
+    r = client.get(p)
+    check(r.status_code == 404, f"路径穿越被拦截 {p} -> {r.status_code}")
+big = b"\x89PNG\r\n\x1a\n" + b"\x00" * (20 * 1024 * 1024)
+r = client.post("/api/images/upload", files={"files": ("big.png", big, "image/png")})
+check(r.status_code == 400, f"超过 20MB 上传被拒绝 -> {r.status_code}")
 
 print("== 2. 分类/标签/位置 ==")
 cat_root = jpost("/api/categories", json={"name": "数码"})
@@ -141,25 +154,62 @@ child_list = jget("/api/items", params={"parent": "top"})
 check(all(i["id"] != child["id"] for i in child_list["items"]), "顶层过滤 parent=top")
 
 print("== 6. 虚拟物品：包月 / 单次 / 永久 ==")
+from datetime import date, timedelta
+
+
+def _add_months(d, months):
+    """与后端 values._add_months 相同的月末截断逻辑，用于动态推算期望值。"""
+    def dim(y, m):
+        if m == 2:
+            leap = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+            return 29 if leap else 28
+        return [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
+    y = d.year + (d.month - 1 + months) // 12
+    m = (d.month - 1 + months) % 12 + 1
+    from datetime import date as _date
+    return _date(y, m, min(d.day, dim(y, m)))
+
+
+def expect_periodic(start, step):
+    """包月/包年提醒日：按后端边界推进规则动态计算期望值（不再写死日期）。"""
+    t = date.today()
+    if start > t:
+        return start
+    m0 = (t.year - start.year) * 12 + (t.month - start.month)
+    boundaries = m0 // step
+    last = _add_months(start, boundaries * step)
+    total = boundaries * step if last >= t else (boundaries + 1) * step
+    return _add_months(start, total)
+
+
+# 包月：开始日期取 45 天前，期望下次续费日按整月推进动态计算
+monthly_start = (date.today() - timedelta(days=45)).isoformat()
 sub = jpost("/api/items", json={"name": "GPT 会员", "item_type": "virtual",
-                                "virtual_type": "monthly", "renew_start_date": "2026-08-15"})
+                                "virtual_type": "monthly", "renew_start_date": monthly_start})
 jpost(f"/api/items/{sub['id']}/purchases", json={"record_type": "recharge", "title": "会员一个月",
-                                                 "price": 140, "record_date": "2026-08-15"})
+                                                 "price": 140, "record_date": monthly_start})
 jpost(f"/api/items/{sub['id']}/purchases", json={"record_type": "recharge", "title": "充值 50 元 token",
-                                                 "price": 50, "record_date": "2026-08-20"})
+                                                 "price": 50})
 sub_full = jget(f"/api/items/{sub['id']}/full")
 check(sub_full["item"]["total_cost"] == 190, f"包月总成本自动汇总 190, got {sub_full['item']['total_cost']}")
-check(sub_full["value"]["next_renewal"] == "2026-09-15", f"包月下次续费日 2026-09-15, got {sub_full['value']['next_renewal']}")
+expect = expect_periodic(date.today() - timedelta(days=45), 1).isoformat()
+check(sub_full["value"]["next_renewal"] == expect,
+      f"包月下次续费日 {expect}, got {sub_full['value']['next_renewal']}")
 
 onetime = jpost("/api/items", json={"name": "年费会员码", "item_type": "virtual",
-                                    "virtual_type": "onetime", "renew_start_date": "2026-12-01"})
+                                    "virtual_type": "onetime",
+                                    "renew_start_date": (date.today() + timedelta(days=15)).isoformat()})
 ot_full = jget(f"/api/items/{onetime['id']}/full")
-check(ot_full["value"]["next_renewal"] == "2026-12-01", f"单次到期日提醒 {ot_full['value']['next_renewal']}")
+ot_expect = (date.today() + timedelta(days=15)).isoformat()
+check(ot_full["value"]["next_renewal"] == ot_expect, f"单次到期日提醒 {ot_expect}, got {ot_full['value']['next_renewal']}")
 
 yearly = jpost("/api/items", json={"name": "Office 包年", "item_type": "virtual",
-                                   "virtual_type": "yearly", "renew_start_date": "2025-09-15"})
+                                   "virtual_type": "yearly",
+                                   "renew_start_date": (date.today() - timedelta(days=500)).isoformat()})
 y_full = jget(f"/api/items/{yearly['id']}/full")
-check(y_full["value"]["next_renewal"] == "2026-09-15", f"包年下次提醒 2026-09-15, got {y_full['value']['next_renewal']}")
+y_expect = expect_periodic(date.today() - timedelta(days=500), 12).isoformat()
+check(y_full["value"]["next_renewal"] == y_expect,
+      f"包年下次提醒 {y_expect}, got {y_full['value']['next_renewal']}")
 
 key = jpost("/api/items", json={"name": "Unraid Key", "item_type": "virtual",
                                 "virtual_type": "permanent", "purchase_price": 399,

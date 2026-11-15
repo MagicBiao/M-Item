@@ -86,9 +86,10 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { api } from '../api'
+import { confirmBox } from '../constants'
 import ImageUploader from '../components/ImageUploader.vue'
 
 const ICONS = [
@@ -169,7 +170,7 @@ async function save() {
 }
 
 async function del() {
-  await ElMessageBox.confirm(`删除分类「${form.name}」？（分类下需无物品和子分类）`, '确认', { type: 'warning' })
+  if (!await confirmBox(`删除分类「${form.name}」？（分类下需无物品和子分类）`, '确认', { type: 'warning' })) return
   await api.deleteCategory(form.id)
   ElMessage.success('已删除')
   Object.assign(form, { id: null })

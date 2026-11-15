@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -10,7 +10,7 @@ router = APIRouter(prefix="/locations", tags=["locations"])
 
 
 class LocationIn(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=100)  # v2 审阅 N11：与分类一致的非空/长度校验
     parent_id: int | None = None
     code: str | None = None   # 不填则按层级自动生成，如 2-2-1
     image_id: int | None = None
@@ -100,6 +100,8 @@ def location_path_map(db: Session) -> dict[int, str]:
 def create_location(body: LocationIn, db: Session = Depends(get_db)):
     if body.parent_id is not None and not db.get(Location, body.parent_id):
         raise HTTPException(400, "父位置不存在")
+    if body.image_id is not None and not db.get(Image, body.image_id):
+        raise HTTPException(400, "位置图片不存在")
     loc = Location(
         name=body.name, parent_id=body.parent_id, sort_order=body.sort_order,
         code=body.code or _auto_code(db, body.parent_id), image_id=body.image_id,
@@ -122,14 +124,21 @@ def update_location(loc_id: int, body: LocationIn, db: Session = Depends(get_db)
         raise HTTPException(400, "不能把位置挂到自己或自己的子位置下")
     if body.parent_id is not None and not db.get(Location, body.parent_id):
         raise HTTPException(400, "父位置不存在")
+    if body.image_id is not None and not db.get(Image, body.image_id):
+        raise HTTPException(400, "位置图片不存在")
     if body.code and body.code != loc.code:
         dup = db.query(Location).filter(Location.code == body.code, Location.id != loc_id).count()
         if dup:
             raise HTTPException(400, f"编号 {body.code} 已被使用")
+    reparented = body.parent_id != loc.parent_id
     loc.name = body.name
     loc.parent_id = body.parent_id
     loc.sort_order = body.sort_order
-    loc.code = body.code or loc.code
+    if body.code:  # 显式填写优先
+        loc.code = body.code
+    elif reparented:
+        # 换父级且未显式填写编号时自动重算（如 1-2-1 移到别的根下，避免编号与层级脱节）
+        loc.code = _auto_code(db, body.parent_id)
     loc.image_id = body.image_id
     _sync_image_ref(db, loc)
     db.commit()
