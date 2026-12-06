@@ -13,6 +13,9 @@ uvicorn.log
 # 内部审阅文档（不随仓库公开）
 docs/CODE_REVIEW*.md
 
+# 自建 Gitea 运维手册（含明文密码/Token，仅限本机，禁止入任何仓库）
+docs/Gitea.md
+
 # Python
 __pycache__/
 *.pyc
