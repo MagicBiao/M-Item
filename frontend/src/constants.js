@@ -8,9 +8,17 @@ export const STATUS = {
   fault: { label: '故障', type: 'danger', color: '#F56C6C' },
   scrapped: { label: '报废', type: 'info', color: '#82848a' },
   sold: { label: '售出', type: 'danger', color: '#c45656' },
+  // 子物品：挂靠后由系统设置，用户不可修改（解除挂靠后恢复闲置）
+  child: { label: '子物品', type: 'primary', color: '#4F6EF2', readonly: true },
 }
 
-export const STATUS_OPTIONS = Object.entries(STATUS).map(([value, s]) => ({
+// 用户可主动设置的状态（不含子物品）
+export const STATUS_OPTIONS = Object.entries(STATUS)
+  .filter(([, s]) => !s.readonly)
+  .map(([value, s]) => ({ value, label: s.label, type: s.type }))
+
+// 筛选/展示用：包含全部状态（含子物品）
+export const STATUS_FILTER_OPTIONS = Object.entries(STATUS).map(([value, s]) => ({
   value, label: s.label, type: s.type,
 }))
 
@@ -43,11 +51,19 @@ export const REF_LABEL = {
   item_invoice: '发票文件',
   category_icon: '分类图标',
   location_image: '位置图片',
-  plan_attachment: '计划附件',
 }
 
 export const fmtMoney = (v) =>
   v === null || v === undefined ? '—' : `¥${Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`
+
+// 价值涨跌：返回 null 表示无变化（不显示括号）；涨=红、跌=绿
+export const valueDelta = (current, initial) => {
+  const d = Math.round((Number(current || 0) - Number(initial || 0)) * 100) / 100
+  if (!d) return null
+  return { value: d, text: d > 0 ? `+${d}` : `${d}`, up: d > 0 }
+}
+
+export const deltaClass = (d) => (d > 0 ? 'val-up' : d < 0 ? 'val-down' : '')
 
 export const fmtDate = (s) => (s ? String(s).slice(0, 10) : '—')
 

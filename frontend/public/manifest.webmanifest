@@ -1,7 +1,7 @@
 {
   "name": "M-Item · M物品管理系统",
   "short_name": "M-Item",
-  "description": "家庭物品管理系统：实物与虚拟物品、位置、待办与计划",
+  "description": "家庭物品管理系统：实物与虚拟物品、位置、待办与 AI 接入（MCP）",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f5f6f8",

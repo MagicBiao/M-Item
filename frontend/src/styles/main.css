@@ -139,3 +139,7 @@ body {
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #c9cdd4; border-radius: 4px; }
 html.dark ::-webkit-scrollbar-thumb { background: #333c46; }
+
+/* 价值涨跌：涨红跌绿（与股市习惯一致） */
+.val-up { color: #F56C6C; font-weight: 600; }
+.val-down { color: #67C23A; font-weight: 600; }

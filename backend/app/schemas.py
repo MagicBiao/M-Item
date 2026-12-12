@@ -27,15 +27,20 @@ class ItemIn(BaseModel):
     location_id: Optional[int] = None
     purchase_date: Optional[date] = None
     purchase_price: Optional[float] = None
+    # 价格构成：最终价 = 价格 − 优惠 − 返利 + 运费（到付时）
+    discount: float = 0.0
+    rebate: float = 0.0
+    is_cod: bool = False
+    shipping_fee: float = 0.0
+    final_price: Optional[float] = None  # 留空 = 自动计算
     pricing_method: Literal["none", "daily", "per_use"] = "none"
     warranty_end: Optional[date] = None
+    model: Optional[str] = None  # 型号
     sn_code: Optional[str] = None
     notes: str = ""
-    use_count: int = 0
     auto_renew: bool = False
     renew_cycle: Optional[Literal["month", "year"]] = None
     renew_start_date: Optional[date] = None
-    total_cost: float = 0.0
     tag_ids: list[int] = []
 
 
@@ -58,35 +63,14 @@ class BatchIn(BaseModel):
     location_id: Optional[int] = None
 
 
-class PurchaseIn(BaseModel):
-    record_type: Literal["purchase", "recharge"] = "purchase"
+class RechargeIn(BaseModel):
+    """虚拟物品充值记录（v1.2 起只保留充值语义，实物购买不再记流水）。"""
     title: Optional[str] = None
     record_date: Optional[date] = None
     platform: Optional[str] = None
     account: Optional[str] = None
     price: float = 0.0
-    discount: float = 0.0
-    rebate: float = 0.0
-    ecards_used: float = 0.0
-    is_cod: bool = False
-    shipping_fee: float = 0.0
     final_price: Optional[float] = None  # 传入则视为手动覆盖
-    notes: str = ""
-
-
-class SaleIn(BaseModel):
-    sale_date: Optional[date] = None
-    display_date: Optional[date] = None  # 状态变更显示日期
-    channel: Optional[str] = None
-    account: Optional[str] = None
-    buyer_info: str = ""
-    deal_price: float = 0.0
-    is_cod: bool = False
-    shipping_fee: float = 0.0
-    commission: float = 0.0
-    refunded_to_buyer: float = 0.0
-    has_dispute: bool = False
-    final_price: Optional[float] = None
     notes: str = ""
 
 
@@ -101,9 +85,10 @@ class UsageIn(BaseModel):
 
 
 class ValueRecordIn(BaseModel):
-    value_date: Optional[date] = None  # 确定价值的时间，缺省=今天
-    value: float = Field(ge=0)
-    notes: str = ""
+    """价值记录：时间 + 内容 + 当前价值（合并原售出记录）。"""
+    value_date: Optional[date] = None  # 发生时间，缺省=今天
+    value: float = Field(ge=0)         # 当前价值
+    content: str = ""                  # 内容：如"闲鱼市场价""出闲鱼""送人"
 
 
 class TodoIn(BaseModel):
@@ -114,24 +99,17 @@ class TodoIn(BaseModel):
     done: bool = False
 
 
-class PlanIn(BaseModel):
-    title: str = Field(min_length=1, max_length=300)
-    content: str = ""
-    status: Literal["active", "done", "archived"] = "active"
-
-
-class PlanTaskIn(BaseModel):
-    content: str = Field(min_length=1)
-    done: bool = False
-
-
 class RefIn(BaseModel):
     image_id: int
     ref_type: Literal[
         "item_photo", "item_proof", "item_invoice",
-        "category_icon", "location_image", "plan_attachment",
+        "category_icon", "location_image",
     ]
     ref_id: int
+
+
+class McpToggleIn(BaseModel):
+    enabled: bool
 
 
 class SettingsIn(BaseModel):

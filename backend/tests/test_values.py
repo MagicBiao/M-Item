@@ -1,7 +1,7 @@
 """values.py 纯逻辑与价值计算规则测试（核心资产）。"""
 from datetime import date, timedelta
 
-from app.models import Item, PurchaseRecord, UsageRecord, ValueRecord
+from app.models import Item, UsageRecord, ValueRecord
 from app.services import values
 
 
@@ -66,84 +66,76 @@ def test_next_renewal_fallback_to_purchase_date():
     assert values.next_renewal(it) is not None
 
 
-# ---- 价值基准 ----
+# ---- 最终价（初始价值）----
 
-def test_cost_basis_purchase_record_final_price(db):
-    it = Item(name="A", purchase_price=100.0)
+def test_auto_final_price_includes_cod_shipping_only():
+    it = Item(name="A", purchase_price=1000, discount=100, rebate=50,
+              is_cod=True, shipping_fee=20)
+    assert values.auto_final_price(it) == 870  # 1000-100-50+20
+    it.is_cod = False
+    assert values.auto_final_price(it) == 850  # 非到付不计运费
+
+
+def test_final_price_manual_wins():
+    it = Item(name="A", purchase_price=1000, final_price=888, final_price_manual=True)
+    assert values.final_price(it) == 888
+
+
+def test_final_price_falls_back_to_auto():
+    it = Item(name="A", purchase_price=500, discount=20)
+    assert it.final_price is None
+    assert values.final_price(it) == 480
+
+
+# ---- 当前价值与涨跌 ----
+
+def test_current_value_latest_record_wins(db):
+    it = Item(name="A", purchase_price=300, final_price_manual=False)
     db.add(it)
     db.flush()
-    db.add(PurchaseRecord(item_id=it.id, record_type="purchase", price=9000,
-                          discount=500, rebate=100, ecards_used=200, shipping_fee=20,
-                          final_price=9220, record_date=date(2025, 1, 1)))
+    db.add(ValueRecord(item_id=it.id, value_date=date(2026, 1, 1), value=320, notes="市场价"))
+    db.add(ValueRecord(item_id=it.id, value_date=date(2026, 6, 1), value=270, notes="降价"))
     db.flush()
-    cost, basis = values.cost_basis(it, db)
-    assert cost == 9220 and basis == date(2025, 1, 1)
+    assert values.current_value(it, db) == 270
+    assert values.value_delta(it, db) == -30
 
 
-def test_cost_basis_auto_final_price_when_not_manual(db):
-    it = Item(name="A")
+def test_current_value_fallback_to_final_price(db):
+    it = Item(name="A", purchase_price=300)
     db.add(it)
     db.flush()
-    db.add(PurchaseRecord(item_id=it.id, record_type="purchase", price=1000,
-                          discount=100, rebate=0, ecards_used=0, shipping_fee=10,
-                          record_date=date(2025, 1, 1)))
-    db.flush()
-    cost, _ = values.cost_basis(it, db)
-    assert cost == 910  # 自动计算 1000-100+10
+    assert values.current_value(it, db) == 300
+    assert values.value_delta(it, db) == 0
 
 
-def test_cost_basis_value_record_wins(db):
-    it = Item(name="A", purchase_price=9000)
-    db.add(it)
-    db.flush()
-    db.add(PurchaseRecord(item_id=it.id, record_type="purchase", price=9000,
-                          record_date=date(2025, 1, 1), final_price=9000))
-    db.add(ValueRecord(item_id=it.id, value_date=date(2026, 6, 1), value=6800, notes="贬值"))
-    db.flush()
-    cost, basis = values.cost_basis(it, db)
-    assert cost == 6800
-    assert basis == date(2025, 1, 1)  # 日期基准仍取购买链路（价值重估不改变使用时长起点）
-
-
-def test_cost_basis_fallback_to_purchase_price(db):
-    it = Item(name="A", purchase_price=399, purchase_date=date(2025, 6, 1))
-    db.add(it)
-    db.flush()
-    cost, basis = values.cost_basis(it, db)
-    assert cost == 399 and basis == date(2025, 6, 1)
-
-
-def test_cost_map_matches_cost_basis(db):
-    it1 = Item(name="A", purchase_price=100)
-    it2 = Item(name="B", purchase_price=200)
-    db.add_all([it1, it2])
-    db.flush()
-    db.add(ValueRecord(item_id=it1.id, value_date=date(2026, 1, 1), value=88))
-    db.flush()
-    m = values.cost_map(db, [it1.id, it2.id])
-    assert m[it1.id] == 88 and m[it2.id] is None  # 无购买链路 → None，由调用方兜底
-
-
-def test_effective_cost_map_virtual_fallback(db):
+def test_current_value_map_batch(db):
+    a = Item(name="A", purchase_price=100)
+    b = Item(name="B", purchase_price=200)
     sub = Item(name="订阅", item_type="virtual", virtual_type="monthly", total_cost=190)
     key = Item(name="Key", item_type="virtual", virtual_type="permanent", purchase_price=399)
-    db.add_all([sub, key])
+    db.add_all([a, b, sub, key])
     db.flush()
-    m = values.effective_cost_map(db, [sub, key])
-    assert m[sub.id] == 190 and m[key.id] == 399
+    db.add(ValueRecord(item_id=a.id, value_date=date(2026, 1, 1), value=88))
+    db.flush()
+    m = values.current_value_map(db, [a, b, sub, key])
+    assert m[a.id] == 88
+    assert m[b.id] == 200
+    assert m[sub.id] == 190  # 无价格时回落充值汇总总成本
+    assert m[key.id] == 399
 
 
 # ---- 日均 / 次均 ----
 
 def test_compute_value_daily(db):
-    it = Item(name="A", purchase_date=date(2025, 1, 1), purchase_price=1000,
-              pricing_method="daily", item_type="physical")
+    it = Item(name="A", purchase_date=date(2025, 1, 1), purchase_price=1125,
+              discount=125, pricing_method="daily", item_type="physical")
     db.add(it)
     db.flush()
     db.add(UsageRecord(item_id=it.id, record_date=date(2025, 6, 1), display_date=date(2025, 6, 1),
                        action="status_change", from_status="in_use", to_status="fault"))
     db.flush()
     r = values.compute_value(it, db)
+    assert r["initial_value"] == 1000  # 最终价（1125-125）
     assert r["days"] == 152  # 1/1 -> 6/1 含首尾
     assert abs(r["daily_price"] - 1000 / 152) < 1e-4
 
@@ -166,22 +158,10 @@ def test_compute_value_per_use(db):
     assert r["per_use_price"] == 25.0
 
 
-def test_compute_value_virtual_uses_total_cost(db):
+def test_compute_value_virtual_reports_current_and_delta(db):
     it = Item(name="订阅", item_type="virtual", virtual_type="monthly", total_cost=190,
               renew_start_date=date.today() - timedelta(days=45))
     db.add(it)
     db.flush()
     r = values.compute_value(it, db)
-    assert r["cost"] == 190 and r["next_renewal"] is not None
-
-
-# ---- 售出最终价 ----
-
-def test_sale_final_price_cod_shipping_zero():
-    from app.models import SaleRecord
-    rec = SaleRecord(deal_price=1000, commission=50, is_cod=True, shipping_fee=12,
-                     refunded_to_buyer=30)
-    assert values.sale_final_price(rec) == 920  # 到付运费不计
-    rec2 = SaleRecord(deal_price=1000, commission=50, is_cod=False, shipping_fee=12,
-                      refunded_to_buyer=0)
-    assert values.sale_final_price(rec2) == 938
+    assert r["current_value"] == 190 and r["next_renewal"] is not None

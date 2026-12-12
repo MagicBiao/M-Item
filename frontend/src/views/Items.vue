@@ -5,7 +5,7 @@
       <el-input v-model="filters.keyword" placeholder="搜索名称 / SN / 备注" clearable
                 style="width:200px" :prefix-icon="Search" @change="search" @clear="search" />
       <el-select v-model="filters.status" placeholder="状态" clearable style="width:110px" @change="search">
-        <el-option v-for="s in STATUS_OPTIONS" :key="s.value" :value="s.value" :label="s.label" />
+        <el-option v-for="s in STATUS_FILTER_OPTIONS" :key="s.value" :value="s.value" :label="s.label" />
       </el-select>
       <CategoryTreeSelect v-model="filters.category_id" placeholder="分类" style="width:160px" @update:model-value="search" />
       <LocationTreeSelect v-model="filters.location_id" placeholder="存放位置" style="width:160px" @update:model-value="search" />
@@ -61,8 +61,11 @@
               </div>
               <div class="m-flex" style="flex-wrap:wrap;gap:6px">
                 <StatusTag :status="it.status" />
-                <span class="m-mono" style="font-size:13px">{{ priceText(it) }}</span>
-                <span v-if="it.sale_price" class="m-mono m-sub">售 {{ fmtMoney(it.sale_price) }}</span>
+                <span class="m-mono" style="font-size:13px">
+                  {{ priceText(it) }}
+                  <span v-if="deltaOf(it)" :class="deltaClass(deltaOf(it).value)"
+                        style="font-size:12px">({{ deltaOf(it).text }})</span>
+                </span>
               </div>
               <div style="margin-top:4px">
                 <span v-for="t in it.tags" :key="t.id" class="m-tag-item">{{ t.name }}</span>
@@ -93,11 +96,12 @@
           </el-table-column>
           <el-table-column label="状态" width="80"><template #default="{ row }"><StatusTag :status="row.status" /></template></el-table-column>
           <el-table-column label="位置" min-width="140"><template #default="{ row }"><span class="m-sub">{{ row.location_path || '—' }}</span></template></el-table-column>
-          <el-table-column label="购入价" width="110" align="right">
-            <template #default="{ row }"><span class="m-mono">{{ priceText(row) }}</span></template>
-          </el-table-column>
-          <el-table-column label="售出价" width="110" align="right">
-            <template #default="{ row }"><span class="m-mono">{{ fmtMoney(row.sale_price) }}</span></template>
+          <el-table-column label="当前价值" width="140" align="right">
+            <template #default="{ row }">
+              <span class="m-mono">{{ priceText(row) }}</span>
+              <span v-if="deltaOf(row)" :class="deltaClass(deltaOf(row).value)"
+                    style="font-size:12px">({{ deltaOf(row).text }})</span>
+            </template>
           </el-table-column>
           <el-table-column label="标签" min-width="120">
             <template #default="{ row }"><span v-for="t in row.tags" :key="t.id" class="m-tag-item">{{ t.name }}</span></template>
@@ -149,7 +153,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Search, Plus } from '@element-plus/icons-vue'
 import { api } from '../api'
-import { STATUS_OPTIONS, VIRTUAL_TYPE, confirmBox, fmtMoney } from '../constants'
+import { STATUS_OPTIONS, STATUS_FILTER_OPTIONS, VIRTUAL_TYPE, confirmBox, deltaClass, fmtMoney, valueDelta } from '../constants'
 import { useLoader } from '../composables/useLoader'
 import StatusTag from '../components/StatusTag.vue'
 import CategoryTreeSelect from '../components/CategoryTreeSelect.vue'
@@ -171,7 +175,12 @@ const addLabel = computed(() => (props.itemType === 'virtual' ? '新增虚拟物
 
 function priceText(it) {
   if (it.virtual_price) return `¥${it.virtual_price.value}${it.virtual_price.unit}`
-  return fmtMoney(it.final_cost ?? it.purchase_price)
+  return fmtMoney(it.current_value ?? it.final_price)
+}
+
+// 当前价值相对最终价（初始价值）的涨跌：涨红跌绿，无变化不显示
+function deltaOf(it) {
+  return valueDelta(it.current_value, it.final_price)
 }
 
 const filters = reactive({
@@ -227,8 +236,12 @@ function toggleSel(id) {
 function clearSel() { selected.value = [] }
 
 async function batchStatus(status) {
-  await api.batch({ ids: selIds(), action: 'status', status })
-  ElMessage.success('状态已更新（售出会同步子物品）')
+  const r = await api.batch({ ids: selIds(), action: 'status', status })
+  if (r.skipped) {
+    ElMessage.warning(`状态已更新 ${r.count} 项；${r.skipped} 项为子物品，状态随主物品管理已跳过`)
+  } else {
+    ElMessage.success('状态已更新（售出会同步子物品）')
+  }
   clearSel(); load()
 }
 

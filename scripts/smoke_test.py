@@ -86,28 +86,33 @@ ltree = jget("/api/locations/tree")
 check(ltree[0]["code"].isdigit() and ltree[0]["children"][0]["children"][0]["code"].count("-") == 2,
       f"位置编号自动生成: {ltree[0]['code']} -> {ltree[0]['children'][0]['children'][0]['code']}")
 
-print("== 3. 物品 + 购买记录 + 价值 ==")
+print("== 3. 物品 + 价格构成 + 价值 ==")
 item = jpost("/api/items", json={
     "name": "MacBook Pro", "category_id": cat_pc["id"], "location_id": loc_box["id"],
     "purchase_date": "2025-01-01", "purchase_price": 10000,
+    "discount": 500, "rebate": 100, "is_cod": True, "shipping_fee": 20,
     "pricing_method": "daily", "tag_ids": [tag["id"]], "sn_code": "C02TEST1234",
+    "model": "A2141",
 })
 child = jpost("/api/items", json={"name": "外接内存条", "purchase_price": 800}, params={"parent_item_id": item["id"]})
-pur = jpost(f"/api/items/{item['id']}/purchases", json={
-    "platform": "京东", "account": "main", "price": 10000, "discount": 500,
-    "rebate": 100, "ecards_used": 200, "is_cod": False, "shipping_fee": 20,
-})
-check(pur["final_price"] == 9220, f"购买最终价自动计算 10000-500-100-200+20=9220, got {pur['final_price']}")
-jput(f"/api/purchases/{pur['id']}", json={
-    "record_type": "purchase", "price": 10000, "discount": 500, "rebate": 100,
-    "ecards_used": 200, "shipping_fee": 20, "record_date": "2025-01-01", "final_price": 9000,
-})
 full = jget(f"/api/items/{item['id']}/full")
-check(full["purchases"][0]["final_price"] == 9000 and full["purchases"][0]["final_price_manual"],
+check(full["item"]["final_price"] == 9420,
+      f"最终价自动计算 10000-500-100+20=9420, got {full['item']['final_price']}")
+check(full["item"]["model"] == "A2141", "型号字段保存")
+# 手动最终价覆盖
+jput(f"/api/items/{item['id']}", json={**{
+    "name": "MacBook Pro", "category_id": cat_pc["id"], "location_id": loc_box["id"],
+    "purchase_date": "2025-01-01", "purchase_price": 10000,
+    "discount": 500, "rebate": 100, "is_cod": True, "shipping_fee": 20,
+    "pricing_method": "daily", "tag_ids": [tag["id"]], "sn_code": "C02TEST1234",
+    "model": "A2141"}, "final_price": 9000})
+full = jget(f"/api/items/{item['id']}/full")
+check(full["item"]["final_price"] == 9000 and full["item"]["final_price_manual"],
       "最终价可手动覆盖")
 val = jget(f"/api/items/{item['id']}/value")
-check(val["cost"] == 9000 and val["method"] == "daily" and val["days"] and val["daily_price"] > 0,
-      f"日均价计算: cost={val['cost']} days={val['days']} daily={val['daily_price']}")
+check(val["initial_value"] == 9000 and val["method"] == "daily"
+      and val["days"] and val["daily_price"] > 0,
+      f"日均价基于最终价: initial={val['initial_value']} days={val['days']} daily={val['daily_price']}")
 
 print("== 4. 使用记录 ==")
 jpost(f"/api/items/{item['id']}/usages", json={"action": "use_count", "count_delta": 3, "display_date": "2025-02-01"})
@@ -119,39 +124,42 @@ full = jget(f"/api/items/{item['id']}/full")
 check(full["item"]["status"] == "lent" and full["usages"][0]["display_date"] == "2025-03-01",
       "状态变更写入使用记录（记录日期与显示日期分离）")
 
-print("== 4.5 价值记录 ==")
-jpost(f"/api/items/{item['id']}/valuations", json={"value_date": "2026-01-01", "value": 7500, "notes": "电池老化贬值"})
-jpost(f"/api/items/{item['id']}/valuations", json={"value_date": "2026-06-01", "value": 7000, "notes": "屏幕划痕再贬值"})
+print("== 4.5 价值记录（时间 + 内容 + 价格）==")
+jpost(f"/api/items/{item['id']}/valuations", json={"value_date": "2026-01-01", "value": 7500, "content": "闲鱼市场价"})
+jpost(f"/api/items/{item['id']}/valuations", json={"value_date": "2026-06-01", "value": 7000, "content": "出闲鱼"})
 full = jget(f"/api/items/{item['id']}/full")
 check(len(full["valuations"]) == 2, "价值记录列表")
 val = jget(f"/api/items/{item['id']}/value")
-check(val["cost"] == 7000, f"价值计算使用最新价值记录 7000, got {val['cost']}")
-check(val["daily_price"] and abs(val["daily_price"] - 7000 / val["days"]) < 0.01, "日均价基于最新价值记录")
+check(val["current_value"] == 7000 and val["delta"] == -2000,
+      f"当前价值取最新记录 7000，涨跌 -2000, got {val}")
+check(val["daily_price"] and abs(val["daily_price"] - 9000 / val["days"]) < 0.01,
+      "日均价仍按最终价 9000 计算（不是当前市场价值）")
 listed = jget("/api/items", params={"keyword": "MacBook"})
-check(listed["items"][0]["final_cost"] == 7000, "列表价格列使用最新价值记录")
+check(listed["items"][0]["current_value"] == 7000
+      and listed["items"][0]["value_delta"] == -2000,
+      "列表价值列使用最新记录并带涨跌")
 vr = full["valuations"][0]
-jput(f"/api/valuations/{vr['id']}", json={"value_date": "2026-06-01", "value": 6800, "notes": "再贬"})
-check(jget(f"/api/items/{item['id']}/value")["cost"] == 6800, "编辑价值记录生效")
+jput(f"/api/valuations/{vr['id']}", json={"value_date": "2026-06-01", "value": 6800, "content": "降价"})
+check(jget(f"/api/items/{item['id']}/value")["current_value"] == 6800, "编辑价值记录生效")
 jdel(f"/api/valuations/{full['valuations'][1]['id']}")
-check(jget(f"/api/items/{item['id']}/value")["cost"] == 6800, "删除旧记录后使用剩余最新记录 6800")
+check(jget(f"/api/items/{item['id']}/value")["current_value"] == 6800, "删除旧记录后取剩余最新记录 6800")
 
-print("== 5. 售出级联（主/子物品）==")
-r = client.post(f"/api/items/{child['id']}/sales", json={"deal_price": 100})
-check(r.status_code == 400, "子物品禁止直接售出")
-jpost(f"/api/items/{item['id']}/sales", json={
-    "channel": "闲鱼", "account": "main", "buyer_info": "张三 138xxxx 京A12345",
-    "deal_price": 8500, "is_cod": False, "shipping_fee": 15, "commission": 60,
-    "refunded_to_buyer": 100, "has_dispute": True,
-})
+print("== 5. 状态级联（主/子物品）==")
+r = client.post(f"/api/items/{child['id']}/status", json={"status": "in_use"})
+check(r.status_code == 400, "子物品状态不可单独修改")
+jpost(f"/api/items/{item['id']}/status", json={"status": "sold"})
 full = jget(f"/api/items/{item['id']}/full")
-sale = full["sales"][0]
-check(sale["final_price"] == 8500 - 15 - 60 - 100, f"售出最终价自动计算, got {sale['final_price']}")
 check(full["item"]["status"] == "sold", "主物品置为售出")
 child_full = jget(f"/api/items/{child['id']}/full")
 check(child_full["item"]["status"] == "sold" and child_full["sold_via_parent"],
       "子物品随主物品售出并记录来源")
 child_list = jget("/api/items", params={"parent": "top"})
 check(all(i["id"] != child["id"] for i in child_list["items"]), "顶层过滤 parent=top")
+# 已售出主物品不能再被挂靠（审阅 P1-5）
+newbie = jpost("/api/items", json={"name": "待挂靠物品"})
+r = client.post(f"/api/items/{newbie['id']}/move", json={"parent_id": item["id"]})
+check(r.status_code == 400, "已售出物品不能作为主物品")
+jdel(f"/api/items/{newbie['id']}")
 
 print("== 6. 虚拟物品：包月 / 单次 / 永久 ==")
 from datetime import date, timedelta
@@ -186,10 +194,10 @@ def expect_periodic(start, step):
 monthly_start = (date.today() - timedelta(days=45)).isoformat()
 sub = jpost("/api/items", json={"name": "GPT 会员", "item_type": "virtual",
                                 "virtual_type": "monthly", "renew_start_date": monthly_start})
-jpost(f"/api/items/{sub['id']}/purchases", json={"record_type": "recharge", "title": "会员一个月",
+jpost(f"/api/items/{sub['id']}/status", json={"status": "in_use"})  # 新建默认闲置，订阅需设为在用
+jpost(f"/api/items/{sub['id']}/recharges", json={"title": "会员一个月",
                                                  "price": 140, "record_date": monthly_start})
-jpost(f"/api/items/{sub['id']}/purchases", json={"record_type": "recharge", "title": "充值 50 元 token",
-                                                 "price": 50})
+jpost(f"/api/items/{sub['id']}/recharges", json={"title": "充值 50 元 token", "price": 50})
 sub_full = jget(f"/api/items/{sub['id']}/full")
 check(sub_full["item"]["total_cost"] == 190, f"包月总成本自动汇总 190, got {sub_full['item']['total_cost']}")
 expect = expect_periodic(date.today() - timedelta(days=45), 1).isoformat()
@@ -263,7 +271,7 @@ icon = client.post("/api/images/upload", params={"mode": "icon"},
                    files={"files": ("icon.png", buf2.getvalue(), "image/png")}).json()[0]
 check(icon["width"] == 256 and icon["height"] == 256, "图标模式方形裁切 256px")
 
-print("== 8. 待办 / 计划 ==")
+print("== 8. 待办 / 状态规则 ==")
 todo = jpost("/api/todos", json={"title": "卖掉旧显示器", "kind": "do", "item_id": item["id"]})
 jput(f"/api/todos/{todo['id']}", json={"done": True})
 todos = jget("/api/todos", params={"done": False})
@@ -271,13 +279,11 @@ check(all(t["id"] != todo["id"] for t in todos), "待办完成过滤")
 want = jpost("/api/todos", json={"title": "买新空调", "kind": "want"})
 check(want["id"] > 0, "想要创建")
 
-plan = jpost("/api/plans", json={"title": "给朋友装机的计划", "content": "# 需求\n游戏为主，预算 8000"})
-jpost(f"/api/plans/{plan['id']}/tasks", json={"content": "买机箱"})
-jpost(f"/api/plans/{plan['id']}/tasks", json={"content": "买电源", "done": True})
-jpost(f"/api/plans/{plan['id']}/items", json={"item_id": item["id"]})
-pfull = jget(f"/api/plans/{plan['id']}/full")
-check(len(pfull["tasks"]) == 2 and pfull["totals"]["purchase_sum"] == 6800,
-      f"计划任务+关联物品金额小计（价值记录覆盖购入价）, got {pfull['totals']}")
+# 新建物品一律闲置（v1.2）
+idle_item = jpost("/api/items", json={"name": "冒烟-新建闲置"})
+check(jget(f"/api/items/{idle_item['id']}/full")["item"]["status"] == "idle",
+      "新建物品默认闲置状态")
+jdel(f"/api/items/{idle_item['id']}")
 
 print("== 9. 批量操作 / 保护规则 ==")
 b = jpost("/api/items/batch", json={"ids": [sub["id"], key["id"]], "action": "tag", "tag_ids": [tag["id"]]})
@@ -287,12 +293,19 @@ check(b["count"] == 1, "批量改状态")
 jdel(f"/api/categories/{cat_pc['id']}", expect_fail=True)  # 分类下有物品
 jdel(f"/api/locations/{loc_room['id']}", expect_fail=True)  # 位置下有物品
 key_full = jget(f"/api/items/{key['id']}/full")
-jpost(f"/api/items/{key['id']}/move", json={"parent_id": item["id"]})
+mount_parent = jpost("/api/items", json={"name": "挂靠测试主物品"})
+jpost(f"/api/items/{key['id']}/move", json={"parent_id": mount_parent["id"]})
 kf = jget(f"/api/items/{key['id']}/full")
-check(kf["item"]["parent_item_id"] == item["id"], "物品挂靠")
+check(kf["item"]["parent_item_id"] == mount_parent["id"], "物品挂靠")
+check(kf["item"]["status"] == "child", "挂靠后状态变为子物品")
+r = client.post(f"/api/items/{key['id']}/status", json={"status": "in_use"})
+check(r.status_code == 400, "子物品状态不可单独修改")
 jpost(f"/api/items/{key['id']}/move", json={"parent_id": None})
+check(jget(f"/api/items/{key['id']}/full")["item"]["status"] == "idle",
+      "解除挂靠后恢复闲置")
 r = client.post(f"/api/items/{item['id']}/move", json={"parent_id": child["id"]})
 check(r.status_code == 400, "禁止挂靠到自己子物品（防环）")
+jdel(f"/api/items/{mount_parent['id']}")
 
 print("== 10. 总览 / 备份 / 设置 ==")
 dash = jget("/api/stats/dashboard")
@@ -306,7 +319,27 @@ jput("/api/settings", json={"image": {"max_edge": 1920, "quality": 82, "thumb_ed
 r = client.get("/api/settings/backup")
 check(r.status_code == 200 and len(r.content) > 0, "数据库备份下载")
 
-print("== 11. 删除清理 ==")
+print("== 11. MCP（AI 接入）==")
+mcp_cfg = jget("/api/settings/mcp")
+check(bool(mcp_cfg["token"]), "MCP 长期令牌已生成")
+init_body = {
+    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+    "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "smoke", "version": "1"}},
+}
+mcp_headers = {"Accept": "application/json, text/event-stream"}
+r = client.post("/mcp", json=init_body, headers=mcp_headers)
+check(r.status_code == 401, "MCP 无令牌被拒绝")
+r = client.post("/mcp", json=init_body,
+                headers={**mcp_headers, "Authorization": f"Bearer {mcp_cfg['token']}"})
+check(r.status_code == 200 and "protocolVersion" in r.text, "MCP 令牌鉴权与初始化成功")
+jput("/api/settings/mcp", json={"enabled": False})
+r = client.post("/mcp", json=init_body,
+                headers={**mcp_headers, "Authorization": f"Bearer {mcp_cfg['token']}"})
+check(r.status_code == 403, "MCP 关闭后拒绝访问")
+jput("/api/settings/mcp", json={"enabled": True})
+
+print("== 12. 删除清理 ==")
 jdel(f"/api/items/{item['id']}")
 check(client.get(f"/api/items/{item['id']}",).status_code == 404, "删除物品后 404")
 

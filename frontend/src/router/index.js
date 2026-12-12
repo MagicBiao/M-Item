@@ -16,8 +16,6 @@ const routes = [
       { path: 'tags', name: 'tags', component: () => import('../views/Tags.vue'), meta: { title: '标签管理' } },
       { path: 'locations', name: 'locations', component: () => import('../views/Locations.vue'), meta: { title: '位置管理' } },
       { path: 'todos', name: 'todos', component: () => import('../views/Todos.vue'), meta: { title: '待办' } },
-      { path: 'plans', name: 'plans', component: () => import('../views/Plans.vue'), meta: { title: '计划' } },
-      { path: 'plans/:id', name: 'plan-detail', component: () => import('../views/PlanDetail.vue'), meta: { title: '计划详情' } },
       { path: 'gallery', name: 'gallery', component: () => import('../views/Gallery.vue'), meta: { title: '图库' } },
       { path: 'settings', name: 'settings', component: () => import('../views/Settings.vue'), meta: { title: '设置' } },
     ],

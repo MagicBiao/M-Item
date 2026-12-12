@@ -81,21 +81,6 @@ def location_tree(db: Session = Depends(get_db)):
     return fill(None)
 
 
-def location_path_map(db: Session) -> dict[int, str]:
-    """id -> '家/书房/架子1' 完整路径。"""
-    locs = {l.id: l for l in db.query(Location).all()}
-
-    def path_of(loc) -> str:
-        parts, cur, guard = [], loc, 0
-        while cur and guard < 50:
-            parts.append(cur.name)
-            cur = locs.get(cur.parent_id) if cur.parent_id else None
-            guard += 1
-        return "/".join(reversed(parts))
-
-    return {lid: path_of(l) for lid, l in locs.items()}
-
-
 @router.post("")
 def create_location(body: LocationIn, db: Session = Depends(get_db)):
     if body.parent_id is not None and not db.get(Location, body.parent_id):

@@ -4,11 +4,11 @@ from datetime import date
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from app.api.items import _thumb_map
 from app.core.database import get_db
-from app.models import Category, Image, Item, SaleRecord, Todo
+from app.models import Category, Image, Item, Todo, ITEM_STATUSES
 from app.services import values
 from app.services.images import find_orphans
+from app.services.presenters import thumb_map
 
 router = APIRouter(prefix="/stats", tags=["stats"])
 
@@ -16,50 +16,33 @@ router = APIRouter(prefix="/stats", tags=["stats"])
 @router.get("/dashboard")
 def dashboard(db: Session = Depends(get_db)):
     items = db.query(Item).all()
-    status_counts = {s: 0 for s in
-                     ["in_use", "idle", "lent", "disabled", "sold", "fault", "scrapped"]}
+    status_counts = {s: 0 for s in ITEM_STATUSES}
     type_counts = {"physical": 0, "virtual": 0}
     for it in items:
         status_counts[it.status] = status_counts.get(it.status, 0) + 1
         type_counts[it.item_type] = type_counts.get(it.item_type, 0) + 1
 
-    # 当前价值统一走 values.effective_cost_map（价值记录 > 购买记录 > 充值汇总 > 购买价）
-    costs = values.effective_cost_map(db, items)
-    effective_cost = costs.get
+    # 当前价值统一走 values.current_value_map（最新价值记录 > 最终价 > 虚拟订阅总成本）
+    current_values = values.current_value_map(db, items)
+    current = current_values.get
 
-    # 资产价值仅统计实物（未售出/未报废）；虚拟物品投入单独统计（含全部虚拟物品的花费）
+    # 资产价值仅统计实物（未售出/未报废）；虚拟物品投入单独统计（含全部虚拟物品的当前价值）
     asset_value = round(
-        sum(effective_cost(i.id) for i in items
+        sum(current(i.id) for i in items
             if i.item_type == "physical" and i.status not in ("sold", "scrapped")), 2)
     virtual_value = round(
-        sum(effective_cost(i.id) for i in items if i.item_type == "virtual"), 2)
+        sum(current(i.id) for i in items if i.item_type == "virtual"), 2)
 
-    # 售出金额：物品当前处于"售出"状态时，取其最新一条未归档售出记录
-    # （改回其他状态不再计入；多次售出只计最新一条，避免重复累计虚高）
-    sold_value = 0.0
-    sold_items = {i.id: i for i in items if i.status == "sold"}
-    if sold_items:
-        rows = (
-            db.query(SaleRecord)
-            .filter(SaleRecord.archived == False,  # noqa: E712
-                    SaleRecord.item_id.in_(sold_items.keys()))
-            .order_by(SaleRecord.sale_date.desc(), SaleRecord.id.desc())
-            .all()
-        )
-        counted: set[int] = set()
-        for r in rows:
-            if r.item_id in counted:
-                continue
-            counted.add(r.item_id)
-            sold_value += r.final_price if r.final_price is not None else values.sale_final_price(r)
-    sold_value = round(sold_value, 2)
+    # 售出金额：已售出（状态 sold）物品的最新价值合计（售出记录已并入价值记录）
+    sold_value = round(sum(
+        current(i.id) for i in items if i.status == "sold"), 2)
 
     # 分类价值 Top（仅实物，未售出/未报废）
     cat_value: dict[int, float] = {}
     for it in items:
         if it.status in ("sold", "scrapped") or not it.category_id or it.item_type != "physical":
             continue
-        cat_value[it.category_id] = cat_value.get(it.category_id, 0) + effective_cost(it.id)
+        cat_value[it.category_id] = cat_value.get(it.category_id, 0) + current(it.id)
     cats = {c.id: c for c in db.query(Category).all()}
     top_categories = sorted(
         [{"name": cats[cid].name if cid in cats else "未分类", "value": round(v, 2)}
@@ -69,7 +52,7 @@ def dashboard(db: Session = Depends(get_db)):
     # 最新物品：最近编辑的 4 个实物
     latest = db.query(Item).filter(Item.item_type == "physical")\
         .order_by(Item.updated_at.desc()).limit(4).all()
-    lthumbs = _thumb_map(db, [i.id for i in latest])
+    lthumbs = thumb_map(db, [i.id for i in latest])
     latest_items = [
         {"id": i.id, "name": i.name, "status": i.status,
          "category_name": cats.get(i.category_id).name if cats.get(i.category_id) else None,
@@ -81,11 +64,13 @@ def dashboard(db: Session = Depends(get_db)):
     # 物品价值排行：当前持有（未售出/未报废）实物中价值最高的 5 个
     ranked = sorted(
         (i for i in items if i.item_type == "physical" and i.status not in ("sold", "scrapped")),
-        key=lambda x: -effective_cost(x.id))[:5]
-    rthumbs = _thumb_map(db, [i.id for i in ranked])
+        key=lambda x: -current(x.id))[:5]
+    rthumbs = thumb_map(db, [i.id for i in ranked])
     top_items = [
         {"id": i.id, "name": i.name, "status": i.status,
-         "value": round(effective_cost(i.id), 2), "thumb_url": rthumbs.get(i.id)}
+         "value": round(current(i.id), 2), "delta": round(
+             current(i.id) - values.final_price(i), 2),
+         "thumb_url": rthumbs.get(i.id)}
         for i in ranked
     ]
 

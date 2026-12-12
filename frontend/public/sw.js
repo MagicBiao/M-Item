@@ -2,7 +2,7 @@
 // - /assets/（带 hash 的构建产物）：缓存优先 —— 文件名变化即 URL 变化，不会拿到旧资源
 // - 页面导航：网络优先，失败回退缓存的 index.html（离线壳，PWA 离线可打开）
 // - 图标/manifest 等非 hash 资源：网络优先，失败回退缓存（发版后能拿到新图标）
-const CACHE = 'mitem-v2'
+const CACHE = 'mitem-v3'
 const HASHED_PREFIX = '/assets/'
 
 self.addEventListener('install', (e) => self.skipWaiting())

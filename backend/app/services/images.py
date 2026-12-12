@@ -14,12 +14,14 @@ from pathlib import Path
 from PIL import Image as PILImage, ImageOps
 from sqlalchemy.orm import Session
 
-from app.core.config import FILES_DIR, IMAGES_DIR
+from app.core.config import FILES_DIR
 from app.models import Image
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
 DOC_EXTS = {".pdf"}
 ICON_EDGE = 256
+# 解压炸弹防护：单图最多 5000 万像素（约 8K×6K），超过直接拒绝，避免 20MB 压缩图撑爆内存
+MAX_PIXELS = 50_000_000
 
 
 def image_url(stored_name: str | None) -> str | None:
@@ -109,7 +111,13 @@ def save_upload(db: Session, filename: str, data: bytes, mode: str = "normal",
     if ext not in IMAGE_EXTS:
         raise ValueError(f"不支持的文件类型: {ext}")
 
-    src = PILImage.open(io.BytesIO(data))
+    try:
+        src = PILImage.open(io.BytesIO(data))
+    except PILImage.DecompressionBombError:
+        raise ValueError("图片像素过大（超过安全上限），请压缩后再上传")
+    if src.width * src.height > MAX_PIXELS:
+        raise ValueError(
+            f"图片像素过大（{src.width}×{src.height}），单图上限 5000 万像素")
     taken_at = _exif_taken_at(src)
     src = ImageOps.exif_transpose(src)
     params = get_image_params(db)

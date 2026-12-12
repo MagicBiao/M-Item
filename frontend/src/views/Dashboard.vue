@@ -9,6 +9,7 @@
       <div class="m-card stat-card">
         <div class="m-sub">闲置</div>
         <div class="stat-num" style="color:var(--m-text2)">{{ d.status_counts.idle }}</div>
+        <div class="m-sub" style="font-size:11px">子物品 {{ d.status_counts.child || 0 }}</div>
       </div>
       <div class="m-card stat-card">
         <div class="stat-label">
@@ -16,9 +17,8 @@
           <el-tooltip placement="top" effect="dark">
             <template #content>
               当前持有的实物（未售出、未报废）价值合计。<br />
-              如设置过价值记录，按最新一条价值记录计算；<br />
-              否则按购买记录最终价（含优惠/返利/e卡/运费），<br />
-              没有购买记录的物品按购买价格计算。
+              价值取每个物品最后一条价值记录的价格，<br />
+              没有记录时取最终价（价格 − 优惠 − 返利 + 到付运费）。
             </template>
             <el-icon class="q"><QuestionFilled /></el-icon>
           </el-tooltip>
@@ -30,10 +30,9 @@
           虚拟物品
           <el-tooltip placement="top" effect="dark">
             <template #content>
-              全部虚拟物品的投入合计：<br />
-              如设置过价值记录，按最新一条价值记录计算；<br />
-              否则单次/包月/包年按充值记录汇总的总成本，<br />
-              永久类型按购买价格计算。
+              全部虚拟物品的当前价值合计：<br />
+              取每个物品最新一条价值记录的价格；<br />
+              没有记录时取最终价，单次/包月/包年回落到充值汇总的总成本。
             </template>
             <el-icon class="q"><QuestionFilled /></el-icon>
           </el-tooltip>
@@ -45,10 +44,9 @@
           售出金额
           <el-tooltip placement="top" effect="dark">
             <template #content>
-              当前处于"售出"状态物品的到账合计：<br />
-              按每个物品最新一条售出记录计算<br />
-              （成交价 − 抽成 − 我方运费 − 退款给对方），<br />
-              改回其他状态的物品不再计入。
+              当前处于"售出"状态物品的最新价值合计。<br />
+              价值取每个物品最后一条价值记录的价格，<br />
+              没有记录时取最终价（初始价值）。
             </template>
             <el-icon class="q"><QuestionFilled /></el-icon>
           </el-tooltip>
@@ -101,7 +99,12 @@
               <div v-else class="m-empty-pic" style="width:40px;height:40px"><el-icon><Box /></el-icon></div>
               <div style="flex:1;min-width:0"><b class="ellipsis">{{ it.name }}</b></div>
               <StatusTag :status="it.status" />
-              <span class="m-mono" style="font-weight:700">{{ fmtMoney(it.value) }}</span>
+              <span class="m-mono" style="font-weight:700">
+                {{ fmtMoney(it.value) }}
+                <span v-if="it.delta" :class="deltaClass(it.delta)" style="font-size:12px">
+                  ({{ it.delta > 0 ? `+${it.delta}` : it.delta }})
+                </span>
+              </span>
             </div>
             <el-empty v-if="!d.top_items.length" description="暂无数据" :image-size="60" />
           </template>
@@ -186,7 +189,7 @@ import { BarChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import { api } from '../api'
-import { STATUS, fmtMoney } from '../constants'
+import { STATUS, deltaClass, fmtMoney } from '../constants'
 import StatusTag from '../components/StatusTag.vue'
 
 // echarts 按需注册（分类价值柱状图只用到这些模块）

@@ -2,6 +2,7 @@
 import datetime
 import logging
 import os
+import shutil
 import sqlite3
 import threading
 from pathlib import Path
@@ -19,8 +20,10 @@ from app.core.database import get_db, reset_engine
 from app.core.migrations import run_migrations
 from app.core.security import hash_password, verify_password
 from app.models import Base, Image
-from app.schemas import PasswordIn, SettingsIn
-from app.services.settings import get_setting, put_setting, rotate_auth_secret
+from app.schemas import McpToggleIn, PasswordIn, SettingsIn
+from app.services.settings import (
+    ensure_mcp_token, get_setting, put_setting, rotate_auth_secret, rotate_mcp_token,
+)
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -133,11 +136,21 @@ async def restore_backup(file: UploadFile = File(...), db: Session = Depends(get
     _restore_lock 内串行执行；并发恢复直接 429（v2 审阅 N2）。"""
     if _restore_lock.locked():
         raise HTTPException(429, "正在恢复数据库，请稍后再试")
-    data = await file.read()
+    # 分块读取并即时限流：超过上限立刻中断，避免把超大文件整个读进内存
+    max_size = 500 * 1024 * 1024
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        chunk = await file.read(4 * 1024 * 1024)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > max_size:
+            raise HTTPException(400, "备份文件过大（超过 500MB），请确认文件来源")
+        chunks.append(chunk)
+    data = b"".join(chunks)
     if not data.startswith(b"SQLite format 3\x00"):
         raise HTTPException(400, "不是有效的 SQLite 数据库文件")
-    if len(data) > 500 * 1024 * 1024:
-        raise HTTPException(400, "备份文件过大（超过 500MB），请确认文件来源")
 
     with _restore_lock:
         tmp = DB_PATH.with_name(f"restore-{uuid4().hex}.tmp")
@@ -155,6 +168,13 @@ async def restore_backup(file: UploadFile = File(...), db: Session = Depends(get
                 )).scalar()
                 if found != 2:
                     raise HTTPException(400, "备份文件缺少 M-Item 数据表，请确认文件来源")
+                # items 关键列必须存在（防止恢复成不兼容/非本应用的库）
+                item_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(items)"))}
+                required = {"id", "name", "status", "item_type"}
+                missing = required - item_cols
+                if missing:
+                    raise HTTPException(
+                        400, f"备份文件 items 表缺少关键字段 {sorted(missing)}，版本不兼容")
         except HTTPException:
             check.dispose()
             tmp.unlink(missing_ok=True)
@@ -174,9 +194,18 @@ async def restore_backup(file: UploadFile = File(...), db: Session = Depends(get
         logger.info("恢复前已快照当前数据库 -> %s", pre.name)
 
         os.replace(tmp, DB_PATH)
-        from app.core.database import engine as new_engine  # reset 后的新引擎
-        Base.metadata.create_all(bind=new_engine)  # 补建新版本才有的表
-        run_migrations(new_engine)                 # 补旧表缺列与数据迁移（与启动同一路径）
+        try:
+            from app.core.database import engine as new_engine  # reset 后的新引擎
+            Base.metadata.create_all(bind=new_engine)  # 补建新版本才有的表
+            run_migrations(new_engine)                 # 补旧表缺列与数据迁移（与启动同一路径）
+        except Exception:
+            # 换库后补迁移失败：用恢复前快照回滚，避免服务停在半损坏状态
+            logger.exception("恢复后补迁移失败，回滚到恢复前数据库")
+            try:
+                shutil.copy2(pre, DB_PATH)
+            finally:
+                reset_engine()
+            raise HTTPException(500, "恢复失败（补迁移出错），已回滚到恢复前数据")
     logger.info("数据库恢复完成（来源：上传备份）")
     return {"ok": True}
 
@@ -189,3 +218,31 @@ def storage_stats(db: Session = Depends(get_db)):
         "image_count": len(sizes),
         "image_size": sum(s for s, in sizes),
     }
+
+
+# ---- MCP（AI 接入）----
+# 令牌用于 AI 客户端连接 /mcp：长期有效，独立于 Web 登录态，可在设置页重置。
+
+@router.get("/mcp")
+def read_mcp(db: Session = Depends(get_db)):
+    cfg = get_setting(db, "mcp")
+    token = ensure_mcp_token(db)  # 首次访问时自动生成
+    db.commit()
+    logger.info("读取 MCP 配置（enabled=%s）", bool(cfg.get("enabled", True)))
+    return {"enabled": bool(cfg.get("enabled", True)), "token": token}
+
+
+@router.put("/mcp")
+def write_mcp(body: McpToggleIn, db: Session = Depends(get_db)):
+    put_setting(db, "mcp", {"enabled": body.enabled})
+    db.commit()
+    logger.info("MCP 服务已%s", "开启" if body.enabled else "关闭")
+    return {"ok": True, "enabled": body.enabled}
+
+
+@router.post("/mcp/rotate")
+def rotate_mcp(db: Session = Depends(get_db)):
+    token = rotate_mcp_token(db)
+    db.commit()
+    logger.info("MCP 令牌已重置（旧令牌立即失效）")
+    return {"ok": True, "token": token}

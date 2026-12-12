@@ -62,12 +62,9 @@ export const api = {
   itemValue: (id) => http.get(`/api/items/${id}/value`),
 
   // ---- 记录 ----
-  addPurchase: (itemId, data) => http.post(`/api/items/${itemId}/purchases`, data),
-  updatePurchase: (id, data) => http.put(`/api/purchases/${id}`, data),
-  deletePurchase: (id) => http.delete(`/api/purchases/${id}`),
-  addSale: (itemId, data) => http.post(`/api/items/${itemId}/sales`, data),
-  updateSale: (id, data) => http.put(`/api/sales/${id}`, data),
-  deleteSale: (id) => http.delete(`/api/sales/${id}`),
+  addRecharge: (itemId, data) => http.post(`/api/items/${itemId}/recharges`, data),
+  updateRecharge: (id, data) => http.put(`/api/recharges/${id}`, data),
+  deleteRecharge: (id) => http.delete(`/api/recharges/${id}`),
   addUsage: (itemId, data) => http.post(`/api/items/${itemId}/usages`, data),
   updateUsage: (id, data) => http.put(`/api/usages/${id}`, data),
   deleteUsage: (id) => http.delete(`/api/usages/${id}`),
@@ -89,22 +86,11 @@ export const api = {
   updateLocation: (id, d) => http.put(`/api/locations/${id}`, d),
   deleteLocation: (id) => http.delete(`/api/locations/${id}`),
 
-  // ---- 待办 / 计划 ----
+  // ---- 待办 ----
   listTodos: (params) => http.get('/api/todos', { params: fmt(params) }),
   createTodo: (d) => http.post('/api/todos', d),
   updateTodo: (id, d) => http.put(`/api/todos/${id}`, d),
   deleteTodo: (id) => http.delete(`/api/todos/${id}`),
-  listPlans: (params) => http.get('/api/plans', { params: fmt(params) }),
-  createPlan: (d) => http.post('/api/plans', d),
-  getPlanFull: (id) => http.get(`/api/plans/${id}/full`),
-  updatePlan: (id, d) => http.put(`/api/plans/${id}`, d),
-  deletePlan: (id) => http.delete(`/api/plans/${id}`),
-  addPlanTask: (id, d) => http.post(`/api/plans/${id}/tasks`, d),
-  updatePlanTask: (id, d) => http.put(`/api/plans/tasks/${id}`, d),
-  deletePlanTask: (id) => http.delete(`/api/plans/tasks/${id}`),
-  reorderPlanTasks: (id, ids) => http.post(`/api/plans/${id}/tasks/reorder`, { task_ids: ids }),
-  linkPlanItem: (id, itemId) => http.post(`/api/plans/${id}/items`, { item_id: itemId }),
-  unlinkPlanItem: (id, itemId) => http.delete(`/api/plans/${id}/items/${itemId}`),
 
   // ---- 图床 ----
   uploadImages: (files, mode = 'normal') => {
@@ -127,6 +113,9 @@ export const api = {
   setPassword: (d) => http.post('/api/settings/password', d),
   toggleAuth: (enabled) => http.post('/api/settings/auth', { enabled }),
   storageStats: () => http.get('/api/settings/storage'),
+  getMcp: () => http.get('/api/settings/mcp'),
+  setMcp: (enabled) => http.put('/api/settings/mcp', { enabled }),
+  rotateMcpToken: () => http.post('/api/settings/mcp/rotate'),
   dashboard: () => http.get('/api/stats/dashboard'),
   authStatus: () => http.get('/api/auth/status'),
   login: (password) => http.post('/api/auth/login', { password }),

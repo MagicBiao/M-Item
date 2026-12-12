@@ -5,6 +5,9 @@
       <h3 style="margin:0">{{ pageTitle }}</h3>
     </div>
 
+    <el-alert v-if="isChild" type="info" :closable="false" style="margin-bottom:14px"
+              title="该物品为子物品：状态随主物品管理、不可单独修改；解除挂靠后恢复为「闲置」。" />
+
     <el-form :model="form" label-width="96px" class="m-card m-card-pad" style="margin-bottom:14px">
       <div class="m-title"><el-icon><Box /></el-icon> 基本信息</div>
       <el-form-item label="名称" required>
@@ -52,9 +55,29 @@
       <el-form-item label="购买日期">
         <el-date-picker v-model="form.purchase_date" type="date" value-format="YYYY-MM-DD" style="width:100%" />
       </el-form-item>
-      <el-form-item label="购买价格">
+      <el-form-item label="价格">
         <el-input-number v-model="form.purchase_price" :min="0" :precision="2" style="width:100%" />
-        <div class="m-sub" style="width:100%">精确的到手价可在详情页添加"购买记录"（含优惠/返利/e卡/运费），以购买记录为准</div>
+      </el-form-item>
+      <el-form-item label="优惠">
+        <el-input-number v-model="form.discount" :min="0" :precision="2" style="width:100%" />
+      </el-form-item>
+      <el-form-item label="返利">
+        <el-input-number v-model="form.rebate" :min="0" :precision="2" style="width:100%" />
+        <div class="m-sub" style="width:100%">最终价 = 价格 − 优惠 − 返利 + 运费（仅到付时计入）</div>
+      </el-form-item>
+      <el-form-item label="到付">
+        <el-switch v-model="form.is_cod" @change="onCodChange" />
+        <span class="m-sub" style="margin-left:10px">到付＝自己付运费，运费计入成本</span>
+      </el-form-item>
+      <el-form-item label="运费">
+        <el-input-number v-model="form.shipping_fee" :min="0" :precision="2"
+                         :disabled="!form.is_cod" style="width:100%" />
+        <div class="m-sub" style="width:100%">未开启到付时运费按 0 计</div>
+      </el-form-item>
+      <el-form-item label="最终价">
+        <el-input-number v-model="form.final_price" :min="0" :precision="2" style="width:100%"
+                         :placeholder="`留空自动计算（当前 ${autoFinal}）`" />
+        <div class="m-sub" style="width:100%">留空 = 自动计算；填写后以手动值为准，作为价值记录的初始价值</div>
       </el-form-item>
       <el-form-item label="计价方式">
         <el-radio-group v-model="form.pricing_method">
@@ -63,11 +86,14 @@
           <el-radio-button value="per_use">按次</el-radio-button>
         </el-radio-group>
         <div class="m-sub" style="width:100%;margin-top:4px">
-          按日均：从购入日计算到不可用为止的平均每天成本；按次：配合使用记录计算平均每次成本
+          按日均：按最终价从购入日计算到不可用为止的平均每天成本；按次：配合使用记录计算平均每次成本
         </div>
       </el-form-item>
       <el-form-item label="保修期至">
         <el-date-picker v-model="form.warranty_end" type="date" value-format="YYYY-MM-DD" style="width:100%" />
+      </el-form-item>
+      <el-form-item label="型号">
+        <el-input v-model="form.model" placeholder="如：RTX 4090 / A2141，可留空" maxlength="200" />
       </el-form-item>
       <el-form-item label="SN 码">
         <el-input v-model="form.sn_code" placeholder="序列号 / 激活码，可留空" />
@@ -120,6 +146,7 @@ const pageTitle = computed(() => {
   return form.item_type === 'virtual' ? '新增虚拟物品' : '新增实物'
 })
 const saving = ref(false)
+const isChild = ref(false)
 const tags = ref([])
 const visibleTags = computed(() => tags.value.filter((t) => !t.is_hidden))
 
@@ -128,10 +155,23 @@ const form = reactive({
   virtual_type: props.itemType === 'virtual' ? 'permanent' : null,
   category_id: Number(route.query.category_id) || null,
   location_id: null, tag_ids: [],
-  purchase_date: null, purchase_price: null, pricing_method: 'none',
-  warranty_end: null, sn_code: '', notes: '',
-  auto_renew: false, renew_cycle: null, renew_start_date: null, total_cost: 0,
+  purchase_date: null, purchase_price: null,
+  discount: 0, rebate: 0, is_cod: false, shipping_fee: 0, final_price: null,
+  pricing_method: 'none',
+  warranty_end: null, model: '', sn_code: '', notes: '',
+  auto_renew: false, renew_cycle: null, renew_start_date: null,
 })
+
+// 最终价留空时按公式自动计算（与服务端口径一致）
+const autoFinal = computed(() => {
+  const f = form
+  return ((f.purchase_price || 0) - (f.discount || 0) - (f.rebate || 0)
+    + (f.is_cod ? (f.shipping_fee || 0) : 0)).toFixed(2)
+})
+
+function onCodChange(v) {
+  if (!v) form.shipping_fee = 0
+}
 
 function onVTypeChange(v) {
   if (v === 'monthly' || v === 'yearly') {
@@ -141,6 +181,8 @@ function onVTypeChange(v) {
   } else if (v === 'onetime') {
     form.renew_cycle = null
     form.auto_renew = false
+    // 单次的"开始日期"字段复用为到期日期：未填时用购买日期起个头，仍需用户改成真实到期日
+    if (!form.renew_start_date && form.purchase_date) form.renew_start_date = form.purchase_date
   }
 }
 
@@ -148,9 +190,13 @@ onMounted(async () => {
   tags.value = await api.listTags()
   if (isEdit.value) {
     const full = await api.getItemFull(Number(route.params.id))
+    isChild.value = full.item.status === 'child'
     Object.assign(form, {
       ...full.item,
+      // 最终价：只有手动值才回填输入框，自动值留空（继续自动跟随价格变化）
+      final_price: full.item.final_price_manual ? full.item.final_price : null,
       tag_ids: full.tags.map((t) => t.id),
+      model: full.item.model || '',
       notes: full.item.notes || '',
       sn_code: full.item.sn_code || '',
     })
@@ -191,8 +237,26 @@ async function save() {
   if (!form.name.trim()) return ElMessage.warning('请填写名称')
   saving.value = true
   try {
-    const data = { ...form }
-    if (data.item_type !== 'virtual') { data.virtual_type = null; data.auto_renew = false }
+    // 只提交可编辑字段（不把 status/记录统计等派生字段回传，避免覆盖）
+    const data = {
+      name: form.name, item_type: form.item_type, virtual_type: form.virtual_type,
+      category_id: form.category_id, location_id: form.location_id,
+      purchase_date: form.purchase_date, purchase_price: form.purchase_price,
+      discount: form.discount || 0, rebate: form.rebate || 0,
+      is_cod: form.is_cod, shipping_fee: form.is_cod ? (form.shipping_fee || 0) : 0,
+      final_price: form.final_price ?? null,
+      pricing_method: form.pricing_method,
+      warranty_end: form.warranty_end, model: form.model || null,
+      sn_code: form.sn_code || null, notes: form.notes || '',
+      auto_renew: form.auto_renew, renew_cycle: form.renew_cycle,
+      renew_start_date: form.renew_start_date, tag_ids: form.tag_ids,
+    }
+    if (data.item_type !== 'virtual') {
+      data.virtual_type = null
+      data.auto_renew = false
+      data.renew_cycle = null
+      data.renew_start_date = null
+    }
     if (isEdit.value) {
       await api.updateItem(Number(route.params.id), data)
       ElMessage.success('已保存')

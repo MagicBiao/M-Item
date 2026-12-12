@@ -55,6 +55,50 @@
       <div class="m-sub">家庭局域网自用可以不开；开放公网访问时建议开启。</div>
     </div>
 
+    <!-- AI 接入（MCP） -->
+    <div class="m-card m-card-pad" style="margin-top:14px">
+      <div class="m-title"><el-icon><Connection /></el-icon> AI 接入（MCP）</div>
+      <el-form label-width="140px" style="max-width:640px">
+        <el-form-item label="启用 MCP 服务">
+          <el-switch :model-value="mcp.enabled" @change="toggleMcp" />
+          <span class="m-sub" style="margin-left:10px">开启后 AI 客户端可读写物品数据</span>
+        </el-form-item>
+        <el-form-item label="接入地址（URL）">
+          <el-input :model-value="mcpUrl" readonly>
+            <template #append>
+              <el-button @click="copyText(mcpUrl)">复制</el-button>
+            </template>
+          </el-input>
+        </el-form-item>
+        <el-form-item label="访问令牌">
+          <el-input :model-value="mcp.token" readonly type="password" show-password>
+            <template #append>
+              <el-button @click="copyText(mcp.token, '令牌已复制')">复制</el-button>
+            </template>
+          </el-input>
+          <div class="m-sub" style="width:100%">
+            请求头 <code>Authorization: Bearer &lt;令牌&gt;</code>；令牌长期有效，重置后旧令牌立即失效
+          </div>
+        </el-form-item>
+        <el-form-item label="客户端配置示例">
+          <div style="width:100%">
+            <pre class="mcp-snippet">{{ mcpSnippet }}</pre>
+            <el-button size="small" :icon="CopyDocument" @click="copyText(mcpSnippet, '配置示例已复制')">
+              复制配置
+            </el-button>
+          </div>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="danger" plain @click="rotateMcp">重置令牌</el-button>
+          <span class="m-sub" style="margin-left:10px">令牌泄露时使用；重置后需同步更新所有 AI 客户端</span>
+        </el-form-item>
+      </el-form>
+      <div class="m-sub">
+        支持 Streamable HTTP 的 MCP 客户端（Claude Desktop、DSH、Cursor 等）可直接接入；
+        可用的工具：查询/新增/修改/删除物品、状态与挂靠、购买/售出/使用/价值记录、分类/位置/标签、待办与总览。
+      </div>
+    </div>
+
     <!-- 图库管理 -->
     <div class="m-card m-card-pad" style="margin-top:14px">
       <div class="m-title"><el-icon><Picture /></el-icon> 图库管理</div>
@@ -118,10 +162,10 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Download } from '@element-plus/icons-vue'
+import { CopyDocument, Download } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { confirmBox, fmtSize, THEME_COLORS, todayLocal } from '../constants'
 import { useSettingsStore } from '../stores/settings'
@@ -138,6 +182,19 @@ const pwdVisible = ref(false)
 const pwd = reactive({ old: '', new1: '', new2: '' })
 const dark = ref(settings.dark)
 
+// ---- AI 接入（MCP）----
+const mcp = reactive({ enabled: true, token: '' })
+const mcpUrl = computed(() => `${location.origin}/mcp`)
+const mcpSnippet = computed(() => JSON.stringify({
+  mcpServers: {
+    'm-item': {
+      type: 'streamableHttp',
+      url: mcpUrl.value,
+      headers: { Authorization: `Bearer ${mcp.token}` },
+    },
+  },
+}, null, 2))
+
 onMounted(async () => {
   const s = await api.getSettings()
   Object.assign(img, s.image)
@@ -147,7 +204,44 @@ onMounted(async () => {
   dark.value = settings.dark
   Object.assign(store, await api.storageStats())
   Object.assign(gallery, await api.imageStats())
+  Object.assign(mcp, await api.getMcp())
 })
+
+async function toggleMcp(v) {
+  const r = await api.setMcp(v)
+  mcp.enabled = r.enabled
+  ElMessage.success(v ? 'MCP 服务已开启' : 'MCP 服务已关闭')
+}
+
+async function rotateMcp() {
+  if (!await confirmBox('重置后旧令牌立即失效，所有 AI 客户端需更新配置。确定重置？',
+                       '重置 MCP 令牌', { type: 'warning' })) return
+  const r = await api.rotateMcpToken()
+  mcp.token = r.token
+  ElMessage.success('令牌已重置，请更新 AI 客户端配置')
+}
+
+async function copyText(text, tip = '已复制') {
+  if (!text) return
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      // 局域网 HTTP 部署（非安全上下文）下回退到 execCommand
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      ta.remove()
+    }
+    ElMessage.success(tip)
+  } catch {
+    ElMessage.warning('复制失败，请手动选择复制')
+  }
+}
 
 async function cleanupOrphans() {
   if (!await confirmBox(
@@ -242,4 +336,16 @@ async function doRestore({ file }) {
   border: 2px solid transparent;
 }
 .color-dot.active { border-color: var(--m-text); box-shadow: 0 0 0 2px var(--m-card) inset; }
+.mcp-snippet {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  background: var(--m-bg);
+  border: 1px solid var(--m-border);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
 </style>

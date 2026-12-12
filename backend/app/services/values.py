@@ -1,32 +1,40 @@
-"""价值计算服务。
+"""价值计算服务（v1.2 口径）。
 
-成本基准：取最新一条购买记录的 final_price（未手填则自动算），没有购买记录则用
-item.purchase_price。日期基准同理（购买记录日期 > item.purchase_date > 建档日期）。
-
-- daily：日均 = 成本 / (购入 -> 不可用日)天数；仍可用则算到今天
-- per_use：次均 = 成本 / 使用次数（使用记录累计）
-- subscription：总成本 + 下次续费日
+- **最终价（初始价值）**：物品上直接维护——
+  最终价 = 价格 − 优惠 − 返利 + 运费（到付时运费为自付成本；非到付不计）
+  手动填写过则用填写值（final_price_manual=True）。
+- **当前价值**：最新一条价值记录的价格；没有记录时 = 最终价。
+  虚拟单次/包月/包年没有价格时回落到充值汇总的总成本。
+- **涨跌**：当前价值 − 最终价（正数=涨，负数=跌，0=不变）。
+- **日均/次均**：成本基准用最终价（不是当前市场价值），日期基准用购买日期。
+- **订阅**：总成本来自充值记录（可编辑），下次续费日按周期推进。
 """
-from datetime import date, timedelta
+from datetime import date
 
 from sqlalchemy.orm import Session
 
-from app.models import (
-    Item, PurchaseRecord, UsageRecord, ValueRecord, UNAVAILABLE_STATUSES,
-)
+from app.models import Item, RechargeRecord, UsageRecord, ValueRecord, UNAVAILABLE_STATUSES
 
 
 def today() -> date:
     return date.today()
 
 
-def auto_final_price(rec: PurchaseRecord) -> float:
-    return round(rec.price - rec.discount - rec.rebate - rec.ecards_used + rec.shipping_fee, 2)
+def auto_final_price(item: Item) -> float:
+    """价格 − 优惠 − 返利 + 运费（仅到付时计入运费）。"""
+    shipping = (item.shipping_fee or 0.0) if item.is_cod else 0.0
+    return round(
+        (item.purchase_price or 0.0)
+        - (item.discount or 0.0)
+        - (item.rebate or 0.0)
+        + shipping, 2)
 
 
-def sale_final_price(rec) -> float:
-    shipping = 0.0 if rec.is_cod else rec.shipping_fee
-    return round(rec.deal_price - rec.commission - shipping - rec.refunded_to_buyer, 2)
+def final_price(item: Item) -> float:
+    """最终价（初始价值）：手动值优先，否则自动计算。"""
+    if item.final_price is not None:
+        return round(item.final_price, 2)
+    return auto_final_price(item)
 
 
 def latest_value_record(item_id: int, db: Session) -> "ValueRecord | None":
@@ -38,74 +46,102 @@ def latest_value_record(item_id: int, db: Session) -> "ValueRecord | None":
     )
 
 
-def cost_basis(item: Item, db: Session) -> tuple[float, date | None]:
-    """成本基准：最新价值记录优先；否则取最新购买记录的 final_price（未手填则自动算），
-    没有购买记录则用 item.purchase_price。日期基准始终取购买链路（价值重估不改变使用时长起点）。"""
-    rec = (
-        db.query(PurchaseRecord)
-        .filter(PurchaseRecord.item_id == item.id, PurchaseRecord.record_type == "purchase")
-        .order_by(PurchaseRecord.record_date.desc(), PurchaseRecord.id.desc())
-        .first()
-    )
-    if rec is not None:
-        price = rec.final_price if rec.final_price is not None else auto_final_price(rec)
-        basis_date = rec.record_date or item.purchase_date
-    else:
-        price, basis_date = item.purchase_price or 0.0, item.purchase_date
-
+def current_value(item: Item, db: Session) -> float:
+    """当前价值 = 最新一条价值记录的价格；无记录时用最终价（虚拟订阅回落到总成本）。"""
     vr = latest_value_record(item.id, db)
     if vr is not None:
-        price = vr.value
-    return price or 0.0, basis_date
+        return round(vr.value, 2)
+    initial = final_price(item)
+    if initial == 0 and item.item_type == "virtual" and \
+            item.virtual_type in ("onetime", "monthly", "yearly"):
+        return round(item.total_cost or 0.0, 2)
+    return initial
 
 
-def cost_map(db: Session, ids: list[int]) -> dict[int, float | None]:
-    """批量成本基准（列表/统计用），口径与 cost_basis 一致：
-    最新价值记录 > 最新购买记录 final_price > None（缺购买链路时由调用方兜底）。
-    返回的 dict 覆盖所有传入 id（无记录的为 None）。"""
-    result: dict[int, float | None] = {i: None for i in ids}
+def value_delta(item: Item, db: Session) -> float:
+    """当前价值相对初始价值（最终价）的增减；0 表示无变化。"""
+    return round(current_value(item, db) - final_price(item), 2)
+
+
+def virtual_price_map(db: Session, ids: list[int]) -> dict[int, dict]:
+    """包月 → 月均花费（元/月），包年 → 年均（元/年），单次 → 次均花费（元/次）。
+    月/年按日历周期计算（首次充值日 → 今天的自然月/自然年数），与总成本的充值口径对应。"""
+    if not ids:
+        return {}
+    recs = (
+        db.query(RechargeRecord)
+        .filter(RechargeRecord.item_id.in_(ids))
+        .order_by(RechargeRecord.record_date.asc(), RechargeRecord.id.asc())
+        .all()
+    )
+    agg: dict[int, dict] = {}
+    for r in recs:
+        a = agg.setdefault(r.item_id, {"total": 0.0, "count": 0, "first": None})
+        a["total"] += r.final_price if r.final_price is not None else r.price
+        a["count"] += 1
+        if r.record_date and (a["first"] is None or r.record_date < a["first"]):
+            a["first"] = r.record_date
+
+    vtypes = {i.id: i.virtual_type for i in db.query(Item).filter(
+        Item.id.in_(agg.keys())).all()} if agg else {}
+    today_ = today()
+    result: dict[int, dict] = {}
+    for iid, a in agg.items():
+        first = a["first"]
+        if vtypes.get(iid) in ("monthly", "yearly") and first:
+            # 经历的自然月数：同月内按 1 个月计（如 3/2 → 3/15 = 1 个月）
+            months = (today_.year - first.year) * 12 + (today_.month - first.month) + 1
+            if vtypes.get(iid) == "monthly":
+                result[iid] = {"value": round(a["total"] / max(1, months), 2), "unit": "/月"}
+            else:
+                years = today_.year - first.year + 1
+                result[iid] = {"value": round(a["total"] / max(1, years), 2), "unit": "/年"}
+        elif vtypes.get(iid) == "onetime":
+            result[iid] = {"value": round(a["total"] / max(a["count"], 1), 2), "unit": "/次"}
+    return result
+
+
+def value_map(db: Session, ids: list[int]) -> dict[int, float]:
+    """批量当前价值（最新价值记录 > 最终价），覆盖所有传入 id。"""
+    result: dict[int, float] = {}
+    if not ids:
+        return result
+    items = db.query(Item).filter(Item.id.in_(ids)).all()
+    return current_value_map(db, items) if items else result
+
+
+def current_value_map(db: Session, items: list[Item]) -> dict[int, float]:
+    """批量当前价值：价值记录 > 最终价 > 虚拟订阅总成本。统计口径统一走这里。"""
+    result: dict[int, float] = {}
+    ids = [i.id for i in items]
     if not ids:
         return result
     seen: set[int] = set()
-    vrecs = (
+    recs = (
         db.query(ValueRecord)
         .filter(ValueRecord.item_id.in_(ids))
         .order_by(ValueRecord.value_date.desc(), ValueRecord.id.desc())
         .all()
     )
-    for r in vrecs:
+    for r in recs:
         if r.item_id not in seen:
             seen.add(r.item_id)
-            result[r.item_id] = r.value
-    rows = (
-        db.query(PurchaseRecord)
-        .filter(PurchaseRecord.item_id.in_(ids), PurchaseRecord.record_type == "purchase")
-        .order_by(PurchaseRecord.record_date.desc(), PurchaseRecord.id.desc())
-        .all()
-    )
-    for rec in rows:
-        if rec.item_id not in seen:
-            seen.add(rec.item_id)
-            result[rec.item_id] = (
-                rec.final_price if rec.final_price is not None else auto_final_price(rec)
-            )
-    return result
-
-
-def effective_cost_map(db: Session, items: list[Item]) -> dict[int, float]:
-    """批量"当前价值"（总览统计用）：cost_map 结果兜底
-    虚拟单次/包月/包年的充值汇总总成本，最后落到 item.purchase_price。"""
-    costs = cost_map(db, [i.id for i in items])
-    result: dict[int, float] = {}
+            result[r.item_id] = round(r.value, 2)
     for it in items:
-        c = costs.get(it.id)
-        if c is None:
-            if it.item_type == "virtual" and it.virtual_type in ("onetime", "monthly", "yearly"):
-                c = it.total_cost or 0.0
-            else:
-                c = it.purchase_price or 0.0
-        result[it.id] = c
+        if it.id in result:
+            continue
+        initial = final_price(it)
+        if initial == 0 and it.item_type == "virtual" and \
+                it.virtual_type in ("onetime", "monthly", "yearly"):
+            initial = round(it.total_cost or 0.0, 2)
+        result[it.id] = initial
     return result
+
+
+def delta_map(db: Session, items: list[Item]) -> dict[int, float]:
+    """批量涨跌 = 当前价值 − 最终价。"""
+    current = current_value_map(db, items)
+    return {it.id: round(current[it.id] - final_price(it), 2) for it in items}
 
 
 def first_unavailable_date(item: Item, db: Session) -> date | None:
@@ -161,37 +197,34 @@ def next_renewal(item: Item) -> date | None:
     return None
 
 
-def effective_cost_of(item: Item, db: Session) -> float:
-    """物品当前价值：最新价值记录优先；否则单次/包月/包年用总成本，永久/实物走购买链路。"""
-    vr = latest_value_record(item.id, db)
-    if vr is not None:
-        return vr.value
-    if item.virtual_type in ("onetime", "monthly", "yearly"):
-        return item.total_cost or 0.0
-    cost, _ = cost_basis(item, db)
-    return cost
-
-
 def compute_value(item: Item, db: Session) -> dict:
-    """物品详情/列表共用的价值计算结果。"""
-    if item.item_type == "virtual":
-        # 虚拟物品：单次/包月附带提醒日
-        nxt = next_renewal(item)
-        return {
-            "method": item.virtual_type or "permanent",
-            "cost": round(effective_cost_of(item, db), 2), "daily_price": None,
-            "per_use_price": None, "use_count": item.use_count, "days": None,
-            "next_renewal": nxt.isoformat() if nxt else None,
-            "next_renewal_days": (nxt - today()).days if nxt else None,
-        }
+    """物品详情/列表共用的价值计算结果。
 
-    cost, basis_date = cost_basis(item, db)
+    返回：最终价（初始价值）、当前价值、涨跌、日均/次均、续费提醒。
+    """
+    initial = final_price(item)
+    current = current_value(item, db)
+    delta = round(current - initial, 2)
     result = {
-        "method": item.pricing_method, "cost": round(cost, 2),
-        "daily_price": None, "per_use_price": None, "days": None,
+        "method": item.virtual_type if item.item_type == "virtual" else item.pricing_method,
+        "initial_value": initial,
+        "current_value": current,
+        "delta": delta,
+        "daily_price": None,
+        "per_use_price": None,
         "use_count": item.use_count,
-        "next_renewal": None, "next_renewal_days": None,
+        "days": None,
+        "next_renewal": None,
+        "next_renewal_days": None,
     }
+    if item.item_type == "virtual":
+        nxt = next_renewal(item)
+        result["next_renewal"] = nxt.isoformat() if nxt else None
+        result["next_renewal_days"] = (nxt - today()).days if nxt else None
+        return result
+
+    basis_date = item.purchase_date
+    cost = initial
     if item.pricing_method == "daily" and basis_date:
         end = first_unavailable_date(item, db) or today()
         if end < basis_date:

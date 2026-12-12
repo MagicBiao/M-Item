@@ -6,7 +6,7 @@
 
 **管理花钱买的一切 —— 自托管的家庭物品与价值追踪系统**
 
-实物资产 · 虚拟订阅 · 价值折旧 · 位置收纳 · 买卖记录 · 待办计划
+实物资产 · 虚拟订阅 · 价值折旧 · 位置收纳 · 买卖记录 · AI 接入（MCP）
 
 [![CI](https://github.com/MagicBiao/M-Item/actions/workflows/ci.yml/badge.svg)](https://github.com/MagicBiao/M-Item/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -29,14 +29,16 @@ M-Item 是一个为家庭与个人设计的**自托管物品管理系统**：从
 
 | | |
 |---|---|
-| 📦 **物品台账** | 树状分类、彩色标签、七种状态流转、主/子物品（整机与配件）、SN 码与保修期管理 |
-| 📉 **价值追踪** | 日均折旧 / 按次摊销 / 手动价值记录三种口径；价值走势折线图；购买与售出流水精确到优惠、返利、运费、抽成 |
+| 📦 **物品台账** | 树状分类、彩色标签、八种状态流转、主/子物品（整机与配件）、型号/SN 码与保修期管理 |
+| 💰 **价格与计价** | 价格 − 优惠 − 返利 + 到付运费 = 最终价（可留空自动算）；日均折旧 / 按次摊销两种计价口径 |
+| 📈 **价值记录** | 时间 + 内容 + 价格的价值流水（闲鱼市场价、出闲鱼、送人等）；当前价值取最新一条，价格后括号显示相对最终价的涨跌（涨红跌绿） |
 | 🔁 **订阅管理** | 永久 / 单次 / 包月 / 包年四类虚拟物品，充值自动汇总成本，到期与续费提前提醒 |
 | 📍 **位置收纳** | 家 → 房间 → 货架 → 盒子的树状位置，自动编号（如 `1-2-1`），位置配图找物更快 |
 | 🖼️ **内置图床** | 上传自动压缩为 WebP、提取 EXIF 拍摄日期、生成缩略图；凭证发票归档；孤儿图片一键清理 |
-| 📋 **待办与计划** | 待办关联物品一键跳转；计划含任务清单、Markdown 正文与收支小计 |
+| 📋 **待办清单** | 想要/待办两类清单，关联物品一键跳转 |
+| 🤖 **AI 接入（MCP）** | 内置 MCP 服务（Streamable HTTP），AI 客户端可查询、新增、修改、挂靠物品并记录买卖流水；令牌可在设置页管理与重置 |
 | 📱 **全端体验** | 响应式布局 + PWA，手机添加到主屏幕即如原生 App；深色模式与多主题色 |
-| 🔒 **安全与数据** | 可选密码保护（PBKDF2 哈希 + 登录限速）、数据库一致性备份与恢复、恢复前自动快照 |
+| 🔒 **安全与数据** | 可选密码保护（PBKDF2 哈希 + 登录限速）、MCP 长期令牌、数据库一致性备份与恢复、恢复前自动快照 |
 
 ## 📸 界面预览
 
@@ -106,6 +108,32 @@ uvicorn app.main:app --reload --port 8000
 cd frontend && npm install && npm run dev   # http://localhost:5173
 ```
 
+## 🤖 AI 接入（MCP）
+
+服务内置 [MCP](https://modelcontextprotocol.io) 端点（Streamable HTTP，与 Web 同端口，无需额外进程）：
+
+| 项目 | 值 |
+|---|---|
+| 端点 | `http://<主机>:8000/mcp` |
+| 鉴权 | 请求头 `Authorization: Bearer <令牌>` |
+| 令牌 | 设置页「AI 接入（MCP）」查看 / 复制 / 重置，可临时关闭服务 |
+
+支持 Streamable HTTP 的客户端（Claude Desktop、DSH、Cursor 等）配置示例：
+
+```json
+{
+  "mcpServers": {
+    "m-item": {
+      "type": "streamableHttp",
+      "url": "http://192.168.1.10:8000/mcp",
+      "headers": { "Authorization": "Bearer <令牌>" }
+    }
+  }
+}
+```
+
+可用工具 21 个：物品查询/新增/修改/删除、状态变更、挂靠与解除、充值记录、价值记录（含原售出）、分类/位置/标签、待办、总览统计。工具与 Web API 共用同一套业务规则（子物品状态锁、售出级联、最终价与价值口径完全一致）。
+
 ## 💾 数据与备份
 
 | 内容 | 位置 |
@@ -127,11 +155,11 @@ cd frontend && npm install && npm run dev   # http://localhost:5173
 ## 🧪 测试
 
 ```bash
-# 单元测试：价值计算 / 级联规则 / 安全机制（47 项，无需启动服务）
+# 单元测试：价值计算 / 级联规则 / 安全机制 / MCP（64 项，无需启动服务）
 cd backend && pip install -r requirements-dev.txt
 python -m pytest tests/ -q
 
-# 端到端冒烟：140 项断言覆盖核心链路（建议对干净实例运行）
+# 端到端冒烟：155 项断言覆盖核心链路（建议对干净实例运行）
 python scripts/smoke_test.py [BASE_URL]
 
 # 演示数据填充（仅本地体验）

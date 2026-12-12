@@ -8,7 +8,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models import Category, Image, ImageRef, Item, Location, Plan
+from app.models import Category, Image, ImageRef, Item, Location
 from app.schemas import RefIn
 from app.services.images import (
     delete_image_files, discard_written_files, find_orphans, image_url, save_upload,
@@ -22,7 +22,7 @@ MAX_UPLOAD_SIZE = 20 * 1024 * 1024  # 单文件 20MB 上限，防止超大文件
 
 REF_LABELS = {
     "item_photo": "物品图片", "item_proof": "购买凭证", "item_invoice": "发票文件",
-    "category_icon": "分类图标", "location_image": "位置图片", "plan_attachment": "计划附件",
+    "category_icon": "分类图标", "location_image": "位置图片",
 }
 
 
@@ -34,11 +34,9 @@ def _ref_target_name(db: Session, ref: ImageRef) -> str | None:
             obj = db.get(Category, ref.ref_id)
         elif ref.ref_type == "location_image":
             obj = db.get(Location, ref.ref_id)
-        elif ref.ref_type == "plan_attachment":
-            obj = db.get(Plan, ref.ref_id)
         else:
             obj = None
-        return getattr(obj, "name", None) or getattr(obj, "title", None)
+        return getattr(obj, "name", None)
     except Exception:
         return None
 
@@ -191,6 +189,12 @@ def delete_image(image_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "图片不存在")
     if img.is_system:
         raise HTTPException(400, "系统图片不可删除，请先取消系统标记")
+    # 仍被引用时禁止删除：否则会留下悬空引用/外键报错（分类图标、位置图片是外键列）
+    if db.query(ImageRef).filter(ImageRef.image_id == image_id).count():
+        raise HTTPException(400, "图片仍被使用，请先移除引用")
+    if db.query(Category).filter(Category.icon_image_id == image_id).count() or \
+            db.query(Location).filter(Location.image_id == image_id).count():
+        raise HTTPException(400, "图片仍是分类图标/位置图片，请先解除引用")
     delete_image_files(db, img)
     db.commit()
     return {"ok": True}
@@ -205,8 +209,6 @@ def _ref_target_exists(db: Session, ref_type: str, ref_id: int) -> bool:
         return db.get(Category, ref_id) is not None
     if ref_type == "location_image":
         return db.get(Location, ref_id) is not None
-    if ref_type == "plan_attachment":
-        return db.get(Plan, ref_id) is not None
     return False
 
 

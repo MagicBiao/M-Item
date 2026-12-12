@@ -88,7 +88,6 @@ const menus = [
   { path: '/tags', label: '标签', icon: 'CollectionTag' },
   { path: '/locations', label: '位置', icon: 'Location' },
   { path: '/todos', label: '待办', icon: 'List' },
-  { path: '/plans', label: '计划', icon: 'Memo' },
   { path: '/settings', label: '设置', icon: 'Setting' },
 ]
 const drawerMenus = [...menus]

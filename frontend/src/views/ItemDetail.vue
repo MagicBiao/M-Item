@@ -9,12 +9,15 @@
     <el-alert v-if="full.sold_via_parent" type="warning" :closable="false" style="margin-bottom:14px">
       该物品随主物品「
       <router-link :to="`/items/${full.sold_via_parent.id}`">{{ full.sold_via_parent.name }}</router-link>
-      」售出，售出信息请在主物品查看。
+      」售出，可在价值记录里查看售出价格。
     </el-alert>
     <el-alert v-if="parentSold" type="info" :closable="false" style="margin-bottom:14px">
       主物品「
       <router-link :to="`/items/${full.parent.id}`">{{ full.parent.name }}</router-link>
       」已售出，本物品为其附属物。
+    </el-alert>
+    <el-alert v-if="full.item.status === 'child'" type="info" :closable="false" style="margin-bottom:14px">
+      该物品已挂靠为子物品，状态随主物品管理、不可单独修改；解除挂靠后恢复为「闲置」。
     </el-alert>
 
     <div class="m-card m-card-pad">
@@ -33,13 +36,20 @@
             <template v-if="full.parent"> · 隶属：
               <router-link :to="`/items/${full.parent.id}`">{{ full.parent.name }}</router-link>
             </template>
+            <template v-if="full.item.model"> · 型号：{{ full.item.model }}</template>
           </div>
           <div style="margin-top:8px">
             <span v-for="t in full.tags" :key="t.id" class="m-tag-item">{{ t.name }}</span>
           </div>
         </div>
         <div class="m-flex">
-          <el-dropdown @command="quickStatus">
+          <el-tooltip v-if="statusLocked" placement="top"
+                      content="子物品状态随主物品管理，不可单独修改；解除挂靠后恢复为闲置">
+            <span>
+              <el-button disabled>{{ STATUS[full.item.status].label }}</el-button>
+            </span>
+          </el-tooltip>
+          <el-dropdown v-else @command="quickStatus">
             <el-button>{{ STATUS[full.item.status].label }}<el-icon><ArrowDown /></el-icon></el-button>
             <template #dropdown>
               <el-dropdown-menu>
@@ -80,12 +90,31 @@
           <div class="m-title"><el-icon><InfoFilled /></el-icon> 基本信息</div>
           <el-descriptions :column="2" border size="small">
             <el-descriptions-item label="购买日期">{{ fmtDate(full.item.purchase_date) }}</el-descriptions-item>
-            <el-descriptions-item label="购买价格">{{ fmtMoney(full.item.purchase_price) }}</el-descriptions-item>
+            <el-descriptions-item label="价格">{{ fmtMoney(full.item.purchase_price) }}</el-descriptions-item>
+            <el-descriptions-item label="优惠">
+              {{ full.item.discount ? `-${fmtMoney(full.item.discount)}` : '—' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="返利">
+              {{ full.item.rebate ? `-${fmtMoney(full.item.rebate)}` : '—' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="运费">
+              <template v-if="full.item.is_cod">
+                到付 +{{ fmtMoney(full.item.shipping_fee) }}
+              </template>
+              <template v-else>—</template>
+            </el-descriptions-item>
+            <el-descriptions-item label="最终价">
+              <b class="m-mono">{{ fmtMoney(full.item.final_price) }}</b>
+              <el-tooltip v-if="full.item.final_price_manual" content="手动填写">
+                <el-icon style="color:var(--m-text2);margin-left:2px"><Edit /></el-icon>
+              </el-tooltip>
+            </el-descriptions-item>
+            <el-descriptions-item label="型号">{{ full.item.model || '—' }}</el-descriptions-item>
+            <el-descriptions-item label="SN 码">{{ full.item.sn_code || '—' }}</el-descriptions-item>
             <el-descriptions-item label="计价方式">{{ PRICING[full.item.pricing_method]?.label }}</el-descriptions-item>
             <el-descriptions-item label="保修至">
               <span :style="warrantyStyle">{{ fmtDate(full.item.warranty_end) }}</span>
             </el-descriptions-item>
-            <el-descriptions-item label="SN 码">{{ full.item.sn_code || '—' }}</el-descriptions-item>
             <el-descriptions-item label="使用次数">{{ full.item.use_count }}</el-descriptions-item>
           </el-descriptions>
           <p v-if="full.item.notes" style="margin:10px 0 0;white-space:pre-wrap" class="m-sub">{{ full.item.notes }}</p>
@@ -119,18 +148,26 @@
           <div class="m-title"><el-icon><Coin /></el-icon> 价值</div>
           <div style="display:flex;gap:14px;flex-wrap:wrap">
             <div class="val-box">
-              <div class="m-sub">成本基准</div>
-              <div class="val-num">{{ fmtMoney(full.value.cost) }}</div>
+              <div class="m-sub">当前价值</div>
+              <div class="val-num">
+                {{ fmtMoney(full.value.current_value) }}
+                <span v-if="deltaInfo" :class="deltaClass(deltaInfo.value)"
+                      style="font-size:13px;margin-left:4px">({{ deltaInfo.text }})</span>
+              </div>
+            </div>
+            <div class="val-box">
+              <div class="m-sub">最终价（初始价值）</div>
+              <div class="val-num">{{ fmtMoney(full.value.initial_value) }}</div>
             </div>
             <div v-if="full.value.method === 'daily'" class="val-box">
               <div class="m-sub">日均成本{{ full.value.days ? `（${full.value.days} 天）` : '' }}</div>
               <div class="val-num">{{ full.value.daily_price != null ? `¥${full.value.daily_price}/天` : '—' }}</div>
             </div>
-            <div v-if="full.value.method === 'per_use'" class="val-box">
+            <div v-else-if="full.value.method === 'per_use'" class="val-box">
               <div class="m-sub">次均成本（{{ full.value.use_count }} 次）</div>
               <div class="val-num">{{ full.value.per_use_price != null ? `¥${full.value.per_use_price}/次` : '—' }}</div>
             </div>
-            <div v-if="full.value.method === 'none'" class="val-box">
+            <div v-else class="val-box">
               <div class="m-sub">计价方式</div>
               <div class="val-num" style="font-size:14px;color:var(--m-text2)">不计算</div>
             </div>
@@ -142,42 +179,33 @@
     <!-- 记录 Tabs -->
     <div class="m-card" style="margin-top:14px;padding:10px 16px 16px">
       <el-tabs v-model="activeTab" @tab-change="onTabChange">
-        <el-tab-pane :label="`购买记录 (${full.purchases.length})`" name="purchase">
+        <el-tab-pane v-if="isRecharge" :label="`充值记录 (${full.recharges.length})`" name="recharge">
           <div class="m-toolbar">
-            <el-button type="primary" size="small" :icon="Plus"
-                       @click="openPurchase(isRecharge ? 'recharge' : 'purchase')">
-              {{ isRecharge ? '添加充值' : '添加购买记录' }}
-            </el-button>
-            <span class="m-sub">最终价 = 价格 − 优惠 − 返利 − e卡抵扣 + 运费</span>
+            <el-button type="primary" size="small" :icon="Plus" @click="openRecharge()">添加充值记录</el-button>
+            <span class="m-sub">充值金额自动汇总为「总成本」，用于计算月均/次均花费</span>
           </div>
-          <el-table :data="full.purchases" size="small">
-            <el-table-column label="日期" width="105"><template #default="{ row }">{{ fmtDate(row.record_date) }}</template></el-table-column>
-            <el-table-column label="描述" min-width="120">
-              <template #default="{ row }">{{ row.title || (row.record_type === 'recharge' ? '充值' : '购买') }}</template>
+          <el-table :data="full.recharges" size="small">
+            <el-table-column label="日期" width="105">
+              <template #default="{ row }">{{ fmtDate(row.record_date) }}</template>
             </el-table-column>
-            <el-table-column prop="platform" label="平台" width="100" />
-            <el-table-column prop="account" label="账号" width="100" />
-            <el-table-column label="明细" min-width="220">
-              <template #default="{ row }">
-                <span class="m-sub">
-                  价格 {{ fmtMoney(row.price) }}
-                  <template v-if="row.discount"> · 优惠 -{{ row.discount }}</template>
-                  <template v-if="row.rebate"> · 返利 -{{ row.rebate }}</template>
-                  <template v-if="row.ecards_used"> · e卡 -{{ row.ecards_used }}</template>
-                  <template v-if="row.shipping_fee"> · 运费 {{ row.is_cod ? '(到付)' : `+${row.shipping_fee}` }}</template>
-                </span>
-              </template>
+            <el-table-column label="内容" min-width="140">
+              <template #default="{ row }">{{ row.title || '充值' }}</template>
             </el-table-column>
+            <el-table-column prop="platform" label="平台" width="110" />
+            <el-table-column prop="account" label="账号" width="110" />
             <el-table-column label="最终价" width="110" align="right">
               <template #default="{ row }">
                 <b class="m-mono">{{ fmtMoney(row.final_price) }}</b>
-                <el-tooltip v-if="row.final_price_manual" content="手动填写"><el-icon style="color:var(--m-text2)"><Edit /></el-icon></el-tooltip>
+                <el-tooltip v-if="row.final_price_manual" content="手动填写">
+                  <el-icon style="color:var(--m-text2)"><Edit /></el-icon>
+                </el-tooltip>
               </template>
             </el-table-column>
+            <el-table-column prop="notes" label="备注" min-width="120" show-overflow-tooltip />
             <el-table-column label="" width="110" align="right">
               <template #default="{ row }">
-                <el-button link size="small" @click="openPurchase(row.record_type, row)">编辑</el-button>
-                <el-button link size="small" type="danger" @click="delPurchase(row)">删除</el-button>
+                <el-button link size="small" @click="openRecharge(row)">编辑</el-button>
+                <el-button link size="small" type="danger" @click="delRecharge(row)">删除</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -187,27 +215,38 @@
           <div class="val-layout">
             <div style="flex:1.5;min-width:0">
               <div class="m-toolbar">
-                <el-button type="primary" size="small" :icon="Plus" @click="openValuation()">添加价值记录</el-button>
-                <span class="m-sub">确定物品在某时间的价值并备注原因，价值计算使用最新一条记录</span>
+                <el-button type="primary" size="small" :icon="Plus" @click="openValuation()">添加记录</el-button>
+                <span class="m-sub">记录时间 + 内容 + 当前价值（如"闲鱼市场价""出闲鱼""送人"），价值取最新一条</span>
               </div>
-              <el-table :data="full.valuations" size="small">
-                <el-table-column label="日期" width="105">
+              <el-table :data="valuationRows" size="small">
+                <el-table-column label="时间" width="105">
                   <template #default="{ row }">{{ fmtDate(row.value_date) }}</template>
                 </el-table-column>
-                <el-table-column label="价值" width="110" align="right">
-                  <template #default="{ row }"><b class="m-mono">{{ fmtMoney(row.value) }}</b></template>
-                </el-table-column>
-                <el-table-column label="变动原因" min-width="180">
-                  <template #default="{ row }"><span class="m-sub">{{ row.notes || '—' }}</span></template>
-                </el-table-column>
-                <el-table-column label="" width="110" align="right">
+                <el-table-column label="内容" min-width="160">
                   <template #default="{ row }">
-                    <el-button link size="small" @click="openValuation(row)">编辑</el-button>
-                    <el-button link size="small" type="danger" @click="delValuation(row)">删除</el-button>
+                    <span class="m-sub">{{ row.content || '—' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="价格（当前价值）" width="150" align="right">
+                  <template #default="{ row }">
+                    <b class="m-mono">{{ fmtMoney(row.value) }}</b>
+                    <span v-if="row.deltaText" :class="deltaClass(row.delta)"
+                          style="font-size:12px;margin-left:4px">({{ row.deltaText }})</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="" width="120" align="right">
+                  <template #default="{ row }">
+                    <template v-if="row.is_initial">
+                      <el-tag size="small" type="info" effect="plain">初始价值 · 只读</el-tag>
+                    </template>
+                    <template v-else>
+                      <el-button link size="small" @click="openValuation(row)">编辑</el-button>
+                      <el-button link size="small" type="danger" @click="delValuation(row)">删除</el-button>
+                    </template>
                   </template>
                 </el-table-column>
               </el-table>
-              <el-empty v-if="!full.valuations.length" description="还没有价值记录，价值将按购入价格计算" :image-size="60" />
+              <el-empty v-if="!full.valuations.length" description="暂无记录：当前价值 = 最终价（初始价值）" :image-size="60" />
             </div>
             <div class="m-card val-chart-box">
               <div class="m-title" style="font-size:14px;margin-bottom:4px"><el-icon><TrendCharts /></el-icon> 价值走势</div>
@@ -216,51 +255,10 @@
           </div>
         </el-tab-pane>
 
-        <el-tab-pane :label="`售出记录 (${full.sales.length})`" name="sale">
-          <el-alert v-if="full.item.parent_item_id" type="info" :closable="false" style="margin-bottom:10px"
-                    title="子物品不能单独售出：请记录主物品的售出，子物品会自动同步。" />
-          <div class="m-toolbar" v-else>
-            <el-button type="primary" size="small" :icon="Plus" @click="openSale()">记录售出</el-button>
-            <span class="m-sub">最终价 = 成交价 − 抽成 − 运费（到付为 0）− 退款给对方；记录后物品自动变为售出</span>
-          </div>
-          <el-table :data="full.sales" size="small">
-            <el-table-column label="日期" width="105"><template #default="{ row }">{{ fmtDate(row.sale_date) }}</template></el-table-column>
-            <el-table-column prop="channel" label="渠道" width="100" />
-            <el-table-column prop="account" label="账号" width="100" />
-            <el-table-column label="对方信息" min-width="180" show-overflow-tooltip>
-              <template #default="{ row }">
-                <span>{{ row.buyer_info || '—' }}</span>
-                <el-button v-if="row.buyer_info" link size="small" style="margin-left:6px"
-                           @click="copyText(row.buyer_info)">复制</el-button>
-              </template>
-            </el-table-column>
-            <el-table-column label="明细" min-width="200">
-              <template #default="{ row }">
-                <span class="m-sub">
-                  成交 {{ fmtMoney(row.deal_price) }}
-                  <template v-if="row.commission"> · 抽成 -{{ row.commission }}</template>
-                  <template v-if="row.shipping_fee"> · 运费 {{ row.is_cod ? '(到付)' : `-${row.shipping_fee}` }}</template>
-                  <template v-if="row.refunded_to_buyer"> · 退款 -{{ row.refunded_to_buyer }}</template>
-                  <el-tag v-if="row.has_dispute" size="small" type="danger" style="margin-left:4px">纠纷</el-tag>
-                </span>
-              </template>
-            </el-table-column>
-            <el-table-column label="最终价" width="110" align="right">
-              <template #default="{ row }"><b class="m-mono">{{ fmtMoney(row.final_price) }}</b></template>
-            </el-table-column>
-            <el-table-column label="" width="110" align="right">
-              <template #default="{ row }">
-                <el-button link size="small" @click="openSale(row)">编辑</el-button>
-                <el-button link size="small" type="danger" @click="delSale(row)">删除</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-tab-pane>
-
         <el-tab-pane :label="`使用记录 (${full.usages.length})`" name="usage">
           <div class="m-toolbar">
             <el-button type="primary" size="small" :icon="Plus" @click="openUsage('use_count')">次数 +1</el-button>
-            <el-button size="small" @click="openUsage('status_change')">状态变更记录</el-button>
+            <el-button size="small" :disabled="statusLocked" @click="openUsage('status_change')">状态变更记录</el-button>
             <span class="m-sub">每条记录含"记录日期"（实际操作时间）与"显示日期"（用户看到的时间），可修正</span>
           </div>
           <el-timeline style="padding-left:6px;margin-top:8px">
@@ -314,67 +312,30 @@
       </el-tabs>
     </div>
 
-    <!-- 购买/充值记录对话框 -->
-    <el-dialog v-model="purVisible" :title="purForm.record_type === 'recharge' ? '充值记录' : '购买记录'" width="520px">
-      <el-form :model="purForm" label-width="92px">
-        <el-form-item v-if="purForm.record_type === 'recharge'" label="充值内容">
-          <el-input v-model="purForm.title" placeholder="如：会员一年 / 50 元 Token" />
+    <!-- 充值记录对话框 -->
+    <el-dialog v-model="rechargeVisible" :title="editingRechargeId ? '编辑充值记录' : '添加充值记录'" width="500px">
+      <el-form :model="rechargeForm" label-width="92px">
+        <el-form-item label="充值内容">
+          <el-input v-model="rechargeForm.title" placeholder="如：会员一年 / 50 元 Token" />
         </el-form-item>
-        <el-form-item label="日期"><el-date-picker v-model="purForm.record_date" type="date" value-format="YYYY-MM-DD" style="width:100%" /></el-form-item>
-        <el-form-item label="平台"><el-input v-model="purForm.platform" /></el-form-item>
-        <el-form-item label="账号"><el-input v-model="purForm.account" placeholder="哪个号买的" /></el-form-item>
-        <el-form-item label="价格"><el-input-number v-model="purForm.price" :min="0" :precision="2" style="width:100%" /></el-form-item>
-        <el-form-item v-if="purForm.record_type === 'purchase'" label="优惠">
-          <el-input-number v-model="purForm.discount" :min="0" :precision="2" style="width:100%" />
+        <el-form-item label="日期">
+          <el-date-picker v-model="rechargeForm.record_date" type="date" value-format="YYYY-MM-DD" style="width:100%" />
         </el-form-item>
-        <el-form-item label="返利/红包"><el-input-number v-model="purForm.rebate" :min="0" :precision="2" style="width:100%" /></el-form-item>
-        <el-form-item label="e卡抵扣"><el-input-number v-model="purForm.ecards_used" :min="0" :precision="2" style="width:100%" /></el-form-item>
-        <el-form-item label="到付">
-          <el-switch v-model="purForm.is_cod" />
+        <el-form-item label="平台"><el-input v-model="rechargeForm.platform" /></el-form-item>
+        <el-form-item label="账号"><el-input v-model="rechargeForm.account" placeholder="哪个号充的" /></el-form-item>
+        <el-form-item label="价格">
+          <el-input-number v-model="rechargeForm.price" :min="0" :precision="2" style="width:100%" />
         </el-form-item>
-        <el-form-item label="运费"><el-input-number v-model="purForm.shipping_fee" :min="0" :precision="2" style="width:100%" /></el-form-item>
         <el-form-item label="最终价">
-          <el-input-number v-model="purForm.final_price" :min="0" :precision="2" style="width:100%"
-                           :placeholder="`留空自动计算（当前 ${autoFinal}）`" />
-          <div class="m-sub">留空 = 自动计算；填写后以手动值为准</div>
+          <el-input-number v-model="rechargeForm.final_price" :min="0" :precision="2" style="width:100%"
+                           placeholder="留空 = 等于价格" />
+          <div class="m-sub">留空 = 等于价格；填写后以手动值为准</div>
         </el-form-item>
-        <el-form-item label="备注"><el-input v-model="purForm.notes" type="textarea" /></el-form-item>
+        <el-form-item label="备注"><el-input v-model="rechargeForm.notes" type="textarea" /></el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="purVisible = false">取消</el-button>
-        <el-button type="primary" @click="savePurchase">保存</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- 售出对话框 -->
-    <el-dialog v-model="saleVisible" title="记录售出" width="540px">
-      <el-form :model="saleForm" label-width="100px">
-        <el-form-item label="售出日期"><el-date-picker v-model="saleForm.sale_date" type="date" value-format="YYYY-MM-DD" style="width:100%" /></el-form-item>
-        <el-form-item label="平台渠道"><el-input v-model="saleForm.channel" placeholder="闲鱼 / 转转 / 朋友…" /></el-form-item>
-        <el-form-item label="卖出账号"><el-input v-model="saleForm.account" /></el-form-item>
-        <el-form-item label="对方信息">
-          <el-input v-model="saleForm.buyer_info" type="textarea" :rows="3"
-                    placeholder="姓名、电话、地址等快递信息整段粘贴即可，支持一键复制" />
-        </el-form-item>
-        <el-form-item label="成交价"><el-input-number v-model="saleForm.deal_price" :min="0" :precision="2" style="width:100%" /></el-form-item>
-        <el-form-item label="到付">
-          <el-switch v-model="saleForm.is_cod" />
-          <span class="m-sub" style="margin-left:8px">到付时运费由对方承担，不计入最终价</span>
-        </el-form-item>
-        <el-form-item label="我方运费"><el-input-number v-model="saleForm.shipping_fee" :min="0" :precision="2" :disabled="saleForm.is_cod" style="width:100%" /></el-form-item>
-        <el-form-item label="平台抽成"><el-input-number v-model="saleForm.commission" :min="0" :precision="2" style="width:100%" /></el-form-item>
-        <el-form-item label="退款给对方"><el-input-number v-model="saleForm.refunded_to_buyer" :min="0" :precision="2" style="width:100%" /></el-form-item>
-        <el-form-item label="有纠纷"><el-switch v-model="saleForm.has_dispute" /></el-form-item>
-        <el-form-item label="最终价">
-          <el-input-number v-model="saleForm.final_price" :min="0" :precision="2" style="width:100%"
-                           :placeholder="`留空自动计算（当前 ${autoSaleFinal}）`" />
-        </el-form-item>
-        <el-form-item label="备注"><el-input v-model="saleForm.notes" type="textarea" /></el-form-item>
-      </el-form>
-      <el-alert type="info" :closable="false" title="保存后物品状态将自动变为「售出」，子物品会同步。" style="margin-top:6px" />
-      <template #footer>
-        <el-button @click="saleVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveSale">保存</el-button>
+        <el-button @click="rechargeVisible = false">取消</el-button>
+        <el-button type="primary" @click="saveRecharge">保存</el-button>
       </template>
     </el-dialog>
 
@@ -412,17 +373,17 @@
     </el-dialog>
 
     <!-- 价值记录对话框 -->
-    <el-dialog v-model="valVisible" :title="editingValId ? '编辑价值记录' : '添加价值记录'" width="440px">
+    <el-dialog v-model="valVisible" :title="editingValId ? '编辑记录' : '添加价值记录'" width="440px">
       <el-form :model="valForm" label-width="90px">
-        <el-form-item label="日期">
+        <el-form-item label="时间">
           <el-date-picker v-model="valForm.value_date" type="date" value-format="YYYY-MM-DD" style="width:100%" />
         </el-form-item>
-        <el-form-item label="价值">
-          <el-input-number v-model="valForm.value" :min="0" :precision="2" style="width:100%" />
+        <el-form-item label="内容">
+          <el-input v-model="valForm.content" placeholder="如：闲鱼市场价 / 出闲鱼 / 送人" maxlength="200" />
         </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="valForm.notes" type="textarea" :rows="3"
-                    placeholder="解释这次价值变动的原因（如：新款发布保值、屏幕磕碰贬值）" />
+        <el-form-item label="价格">
+          <el-input-number v-model="valForm.value" :min="0" :precision="2" style="width:100%" />
+          <div class="m-sub">该时点的当前价值（涨跌对比最终价自动计算）</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -454,8 +415,8 @@ import { CanvasRenderer } from 'echarts/renderers'
 import { api } from '../api'
 import { useLoader } from '../composables/useLoader'
 import {
-  STATUS, STATUS_OPTIONS, PRICING, RENEW_CYCLE, VIRTUAL_TYPE, confirmBox, fmtDate,
-  fmtMoney, todayLocal,
+  STATUS, STATUS_OPTIONS, PRICING, VIRTUAL_TYPE, confirmBox, deltaClass, fmtDate,
+  fmtMoney, todayLocal, valueDelta,
 } from '../constants'
 import StatusTag from '../components/StatusTag.vue'
 import ImageUploader from '../components/ImageUploader.vue'
@@ -469,6 +430,9 @@ const router = useRouter()
 const id = computed(() => Number(route.params.id))
 const full = ref(null)
 const parentSold = computed(() => full.value?.parent?.status === 'sold')
+// 子物品状态由主物品决定，前端不提供修改入口（后端同样拒绝）
+const statusLocked = computed(() =>
+  !!full.value?.item.parent_item_id || full.value?.item.status === 'child')
 const listRoute = computed(() => (full.value?.item.item_type === 'virtual' ? '/virtual' : '/items'))
 const listLabel = computed(() => (full.value?.item.item_type === 'virtual' ? '虚拟物品列表' : '物品列表'))
 const isRecharge = computed(() => ['monthly', 'yearly', 'onetime'].includes(full.value?.item.virtual_type))
@@ -486,20 +450,41 @@ const remindTagType = computed(() => {
   if (days == null) return 'info'
   return days < 0 || days <= 7 ? 'danger' : days <= 30 ? 'warning' : 'success'
 })
+// 当前价值相对初始价值的涨跌（null = 无变化，不显示括号）
+const deltaInfo = computed(() => {
+  if (!full.value) return null
+  return valueDelta(full.value.value.current_value, full.value.value.initial_value)
+})
 
-const purVisible = ref(false)
-const purForm = ref({})
-const editingPurId = ref(null)
-const saleVisible = ref(false)
-const saleForm = ref({})
-const editingSaleId = ref(null)
+// 初始价值记录（由最终价派生，只读）+ 用户记录，按时间倒序展示
+const valuationRows = computed(() => {
+  if (!full.value) return []
+  const initial = {
+    id: 'initial',
+    is_initial: true,
+    value_date: full.value.item.purchase_date || (full.value.item.created_at || '').slice(0, 10),
+    content: '初始价值（最终价）',
+    value: full.value.value.initial_value,
+    delta: 0,
+    deltaText: null,
+  }
+  const rows = [initial, ...full.value.valuations.map((v) => {
+    const d = valueDelta(v.value, full.value.value.initial_value)
+    return { ...v, delta: d ? d.value : 0, deltaText: d ? d.text : null }
+  })]
+  return rows.sort((a, b) => String(b.value_date).localeCompare(String(a.value_date)))
+})
+
+const rechargeVisible = ref(false)
+const rechargeForm = ref({})
+const editingRechargeId = ref(null)
 const usageVisible = ref(false)
 const usageForm = ref({})
 const attachVisible = ref(false)
 const attachItemId = ref(null)
 
 // ---- 价值记录 ----
-const activeTab = ref('purchase')
+const activeTab = ref('valuation')
 const valVisible = ref(false)
 const valForm = ref({})
 const editingValId = ref(null)
@@ -521,16 +506,21 @@ async function onTabChange(name) {
 
 function updateValChart() {
   if (!valChart || !full.value) return
-  const data = [...full.value.valuations]
-    .sort((a, b) => (a.value_date || '').localeCompare(b.value_date || ''))
+  const initialDate = full.value.item.purchase_date || (full.value.item.created_at || '').slice(0, 10)
+  const points = [
+    { date: initialDate, value: full.value.value.initial_value },
+    ...[...full.value.valuations]
+      .sort((a, b) => (a.value_date || '').localeCompare(b.value_date || ''))
+      .map((r) => ({ date: r.value_date, value: r.value })),
+  ]
   valChart.setOption({
     tooltip: { trigger: 'axis', valueFormatter: (v) => fmtMoney(v) },
     grid: { left: 8, right: 14, top: 22, bottom: 4, containLabel: true },
-    xAxis: { type: 'category', boundaryGap: false, data: data.map((r) => r.value_date) },
+    xAxis: { type: 'category', boundaryGap: false, data: points.map((p) => p.date) },
     yAxis: { type: 'value', axisLabel: { formatter: (v) => `¥${v}` }, splitLine: { lineStyle: { opacity: 0.3 } } },
     series: [{
       type: 'line', smooth: true, symbolSize: 7,
-      data: data.map((r) => r.value),
+      data: points.map((p) => p.value),
       itemStyle: { color: '#4F6EF2' },
       lineStyle: { width: 2.5 },
       areaStyle: { opacity: 0.12 },
@@ -541,13 +531,13 @@ function updateValChart() {
 function openValuation(row) {
   editingValId.value = row?.id ?? null
   valForm.value = row
-    ? { value_date: row.value_date, value: row.value, notes: row.notes }
-    : { value_date: todayLocal(), value: null, notes: '' }
+    ? { value_date: row.value_date, value: row.value, content: row.content || '' }
+    : { value_date: todayLocal(), value: null, content: '' }
   valVisible.value = true
 }
 
 async function saveValuation() {
-  if (valForm.value.value == null) return ElMessage.warning('请填写价值')
+  if (valForm.value.value == null) return ElMessage.warning('请填写价格')
   if (editingValId.value) await api.updateValuation(editingValId.value, valForm.value)
   else await api.addValuation(id.value, valForm.value)
   ElMessage.success('已保存')
@@ -557,20 +547,45 @@ async function saveValuation() {
 }
 
 async function delValuation(row) {
-  if (!await confirmBox('删除这条价值记录？价值计算将回退到之前的基准。', '确认')) return
+  if (!await confirmBox('删除这条记录？当前价值将回退到上一条记录。', '确认')) return
   await api.deleteValuation(row.id)
   await load()
   updateValChart()
 }
 
-const autoFinal = computed(() => {
-  const f = purForm.value
-  return (f.price || 0) - (f.discount || 0) - (f.rebate || 0) - (f.ecards_used || 0) + (f.shipping_fee || 0)
-})
-const autoSaleFinal = computed(() => {
-  const f = saleForm.value
-  return (f.deal_price || 0) - (f.commission || 0) - (f.is_cod ? 0 : f.shipping_fee || 0) - (f.refunded_to_buyer || 0)
-})
+// ---- 充值记录 ----
+function openRecharge(row) {
+  editingRechargeId.value = row?.id ?? null
+  rechargeForm.value = row
+    ? {
+      title: row.title, record_date: row.record_date, platform: row.platform,
+      account: row.account, price: row.price,
+      final_price: row.final_price_manual ? row.final_price : null,
+      notes: row.notes,
+    }
+    : {
+      title: '', record_date: todayLocal(), platform: '', account: '',
+      price: 0, final_price: null, notes: '',
+    }
+  rechargeVisible.value = true
+}
+
+async function saveRecharge() {
+  const f = { ...rechargeForm.value }
+  if (f.final_price == null) delete f.final_price
+  if (editingRechargeId.value) await api.updateRecharge(editingRechargeId.value, f)
+  else await api.addRecharge(id.value, f)
+  ElMessage.success('已保存')
+  rechargeVisible.value = false
+  load()
+}
+
+async function delRecharge(row) {
+  if (!await confirmBox('删除这条充值记录？总成本会同步回算。', '确认')) return
+  await api.deleteRecharge(row.id)
+  load()
+}
+
 const warrantyStyle = computed(() => {
   const w = full.value?.item.warranty_end
   if (!w) return ''
@@ -600,6 +615,10 @@ async function reloadProofs() {
 }
 
 function quickStatus(status) {
+  if (statusLocked.value) {
+    ElMessage.warning('子物品状态随主物品管理，不可单独修改')
+    return
+  }
   confirmBox(`将状态改为「${STATUS[status].label}」？`, '状态变更')
     .then(async (ok) => {
       if (!ok) return
@@ -607,70 +626,6 @@ function quickStatus(status) {
       ElMessage.success('已变更')
       load()
     })
-}
-
-function openPurchase(type, row) {
-  editingPurId.value = row?.id ?? null
-  purForm.value = row ? {
-    record_type: row.record_type, title: row.title, record_date: row.record_date,
-    platform: row.platform, account: row.account, price: row.price,
-    discount: row.discount, rebate: row.rebate, ecards_used: row.ecards_used,
-    is_cod: row.is_cod, shipping_fee: row.shipping_fee,
-    final_price: row.final_price_manual ? row.final_price : null, notes: row.notes,
-  } : {
-    record_type: type, title: '', record_date: todayLocal(),
-    platform: '', account: '', price: 0, discount: 0, rebate: 0, ecards_used: 0,
-    is_cod: false, shipping_fee: 0, final_price: null, notes: '',
-  }
-  purVisible.value = true
-}
-
-async function savePurchase() {
-  const f = { ...purForm.value }
-  if (f.final_price === undefined || f.final_price === null) delete f.final_price
-  if (editingPurId.value) await api.updatePurchase(editingPurId.value, f)
-  else await api.addPurchase(id.value, f)
-  ElMessage.success('已保存')
-  purVisible.value = false
-  load()
-}
-
-async function delPurchase(row) {
-  if (!await confirmBox('删除这条记录？', '确认')) return
-  await api.deletePurchase(row.id)
-  load()
-}
-
-function openSale(row) {
-  editingSaleId.value = row?.id ?? null
-  saleForm.value = row ? {
-    sale_date: row.sale_date, channel: row.channel, account: row.account,
-    buyer_info: row.buyer_info, deal_price: row.deal_price, is_cod: row.is_cod,
-    shipping_fee: row.shipping_fee, commission: row.commission,
-    refunded_to_buyer: row.refunded_to_buyer, has_dispute: row.has_dispute,
-    final_price: row.final_price_manual ? row.final_price : null, notes: row.notes,
-  } : {
-    sale_date: todayLocal(), channel: '', account: '',
-    buyer_info: '', deal_price: 0, is_cod: false, shipping_fee: 0, commission: 0,
-    refunded_to_buyer: 0, has_dispute: false, final_price: null, notes: '',
-  }
-  saleVisible.value = true
-}
-
-async function saveSale() {
-  const f = { ...saleForm.value }
-  if (f.final_price === undefined || f.final_price === null) delete f.final_price
-  if (editingSaleId.value) await api.updateSale(editingSaleId.value, f)
-  else await api.addSale(id.value, f)
-  ElMessage.success('已保存，状态已同步')
-  saleVisible.value = false
-  load()
-}
-
-async function delSale(row) {
-  if (!await confirmBox('删除这条售出记录？（不会自动恢复物品状态，可手动改回）', '确认')) return
-  await api.deleteSale(row.id)
-  load()
 }
 
 function openUsage(action) {
@@ -697,12 +652,13 @@ async function delUsage(u) {
 async function attach() {
   if (!attachItemId.value) return
   await api.moveItem(attachItemId.value, id.value)
-  ElMessage.success('已挂靠为子物品')
+  ElMessage.success('已挂靠为子物品，状态已变为「子物品」')
   attachVisible.value = false
   load()
 }
 
 async function detach(row) {
+  if (!await confirmBox(`解除「${row.name}」的挂靠？解除后恢复为「闲置」。`, '解除挂靠')) return
   await api.moveItem(row.id, null)
   ElMessage.success('已解除挂靠')
   load()
@@ -713,27 +669,6 @@ async function del() {
   await api.deleteItem(id.value)
   ElMessage.success('已删除')
   router.push(listRoute.value)
-}
-
-async function copyText(text) {
-  // HTTP 局域网部署（非安全上下文）下 navigator.clipboard 不存在，回退 execCommand
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text)
-    } else {
-      const ta = document.createElement('textarea')
-      ta.value = text
-      ta.style.position = 'fixed'
-      ta.style.opacity = '0'
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      ta.remove()
-    }
-    ElMessage.success('已复制')
-  } catch {
-    ElMessage.warning('复制失败，请手动选择复制')
-  }
 }
 
 watch(id, load)

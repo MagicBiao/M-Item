@@ -1,7 +1,7 @@
-"""购买/充值、售出、使用记录。
+"""充值记录、使用记录、价值记录。
 
-- 售出记录创建即把物品置为"售出"（含主/子级联）；子物品禁止直接售出。
-- 充值记录（订阅制虚拟物品）增删改后自动汇总 item.total_cost。
+- 虚拟物品充值（原购买记录）：增删改后自动汇总 item.total_cost；
+- 价值记录（v1.2 起合并原售出记录）：时间 + 内容 + 当前价值，物品当前价值取最新一条；
 - 使用记录 use_count 会同步增减 item.use_count。
 """
 from datetime import date
@@ -10,9 +10,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models import Item, PurchaseRecord, SaleRecord, UsageRecord, ValueRecord
-from app.schemas import PurchaseIn, SaleIn, UsageIn, ValueRecordIn
-from app.services import cascade, values
+from app.models import Item, RechargeRecord, UsageRecord, ValueRecord, USER_SETTABLE_STATUSES
+from app.schemas import RechargeIn, UsageIn, ValueRecordIn
+from app.services import cascade
 
 router = APIRouter(tags=["records"])
 
@@ -27,27 +27,34 @@ def _get_item(db: Session, item_id: int) -> Item:
 def _recalc_total_cost(db: Session, item: Item) -> None:
     if item.virtual_type not in ("onetime", "monthly", "yearly"):
         return
-    recs = db.query(PurchaseRecord).filter(
-        PurchaseRecord.item_id == item.id, PurchaseRecord.record_type == "recharge"
-    ).all()
+    recs = db.query(RechargeRecord).filter(RechargeRecord.item_id == item.id).all()
     total = sum(
-        (r.final_price if r.final_price is not None else values.auto_final_price(r)) for r in recs
+        (r.final_price if r.final_price is not None else r.price) for r in recs
     )
     item.total_cost = round(total, 2)
 
 
-# ---- 购买 / 充值 ----
+def _ensure_rechargeable(item: Item) -> None:
+    """只有续费型虚拟物品有充值记录（实物价格已并入物品字段）。"""
+    if item.item_type != "virtual" or item.virtual_type not in ("onetime", "monthly", "yearly"):
+        raise HTTPException(400, "只有单次/包月/包年的虚拟物品可以添加充值记录；"
+                                "实物价格请在物品编辑页填写")
 
-@router.post("/items/{item_id}/purchases")
-def create_purchase(item_id: int, body: PurchaseIn, db: Session = Depends(get_db)):
+
+# ---- 充值记录 ----
+
+@router.post("/items/{item_id}/recharges")
+def create_recharge(item_id: int, body: RechargeIn, db: Session = Depends(get_db)):
     item = _get_item(db, item_id)
-    data = body.model_dump()
-    manual = data["final_price"] is not None
-    rec = PurchaseRecord(item_id=item_id, final_price_manual=manual, **data)
-    if not manual:
-        rec.final_price = values.auto_final_price(rec)
-    if body.record_date is None:
-        rec.record_date = date.today()
+    _ensure_rechargeable(item)
+    manual = body.final_price is not None
+    rec = RechargeRecord(
+        item_id=item_id, record_type="recharge", title=body.title,
+        record_date=body.record_date or date.today(),
+        platform=body.platform, account=body.account, price=body.price,
+        final_price=body.final_price if manual else body.price,
+        final_price_manual=manual, notes=body.notes,
+    )
     db.add(rec)
     db.flush()
     _recalc_total_cost(db, item)
@@ -55,104 +62,49 @@ def create_purchase(item_id: int, body: PurchaseIn, db: Session = Depends(get_db
     return {"id": rec.id, "final_price": rec.final_price}
 
 
-@router.put("/purchases/{rec_id}")
-def update_purchase(rec_id: int, body: PurchaseIn, db: Session = Depends(get_db)):
-    rec = db.get(PurchaseRecord, rec_id)
+@router.put("/recharges/{rec_id}")
+def update_recharge(rec_id: int, body: RechargeIn, db: Session = Depends(get_db)):
+    rec = db.get(RechargeRecord, rec_id)
     if not rec:
         raise HTTPException(404, "记录不存在")
+    item = _get_item(db, rec.item_id)
+    _ensure_rechargeable(item)
     data = body.model_dump()
-    rec.final_price_manual = data["final_price"] is not None
-    # record_type 不可切换（购买/充值口径不同）；日期留空保留原值
-    data.pop("record_type", None)
+    manual = data["final_price"] is not None
     if data["record_date"] is None:
-        data.pop("record_date")
+        data.pop("record_date")  # 日期留空保留原值
     for k, v in data.items():
         setattr(rec, k, v)
-    if not rec.final_price_manual:
-        rec.final_price = values.auto_final_price(rec)
-    _recalc_total_cost(db, _get_item(db, rec.item_id))
+    rec.final_price_manual = manual
+    if not manual:
+        rec.final_price = rec.price
+    db.flush()  # autoflush=False：先落库再汇总，否则可能读到旧值
+    _recalc_total_cost(db, item)
     db.commit()
     return {"ok": True, "final_price": rec.final_price}
 
 
-@router.delete("/purchases/{rec_id}")
-def delete_purchase(rec_id: int, db: Session = Depends(get_db)):
-    rec = db.get(PurchaseRecord, rec_id)
+@router.delete("/recharges/{rec_id}")
+def delete_recharge(rec_id: int, db: Session = Depends(get_db)):
+    rec = db.get(RechargeRecord, rec_id)
     if not rec:
         raise HTTPException(404, "记录不存在")
     item = _get_item(db, rec.item_id)
     db.delete(rec)
+    db.flush()  # 先落库再汇总，避免把已删除的记录算进总成本
     _recalc_total_cost(db, item)
     db.commit()
     return {"ok": True}
 
 
-# ---- 售出 ----
-
-@router.post("/items/{item_id}/sales")
-def create_sale(item_id: int, body: SaleIn, db: Session = Depends(get_db)):
-    item = _get_item(db, item_id)
-    if item.parent_item_id:
-        parent = db.get(Item, item.parent_item_id)
-        raise HTTPException(
-            400, f"该物品是「{parent.name if parent else '主物品'}」的子物品，"
-                 f"请在主物品上记录售出，子物品会自动同步状态"
-        )
-    data = body.model_dump()
-    display_date = data.pop("display_date", None)
-    manual = data["final_price"] is not None
-    if data["is_cod"]:
-        data["shipping_fee"] = 0.0  # 到付：运费对方承担
-    rec = SaleRecord(item_id=item_id, final_price_manual=manual, **data)
-    if rec.sale_date is None:
-        rec.sale_date = date.today()
-    if not manual:
-        rec.final_price = values.sale_final_price(rec)
-    db.add(rec)
-    db.flush()
-    cascade.change_status(db, item, "sold", display_date, notes="售出")
-    db.commit()
-    return {"id": rec.id, "final_price": rec.final_price}
-
-
-@router.put("/sales/{rec_id}")
-def update_sale(rec_id: int, body: SaleIn, db: Session = Depends(get_db)):
-    rec = db.get(SaleRecord, rec_id)
-    if not rec:
-        raise HTTPException(404, "记录不存在")
-    data = body.model_dump()
-    data.pop("display_date", None)
-    if data["sale_date"] is None:
-        data.pop("sale_date")  # 日期留空保留原值
-    rec.final_price_manual = data["final_price"] is not None
-    if data["is_cod"]:
-        data["shipping_fee"] = 0.0
-    for k, v in data.items():
-        setattr(rec, k, v)
-    if not rec.final_price_manual:
-        rec.final_price = values.sale_final_price(rec)
-    db.commit()
-    return {"ok": True, "final_price": rec.final_price}
-
-
-@router.delete("/sales/{rec_id}")
-def delete_sale(rec_id: int, db: Session = Depends(get_db)):
-    rec = db.get(SaleRecord, rec_id)
-    if not rec:
-        raise HTTPException(404, "记录不存在")
-    db.delete(rec)
-    db.commit()
-    return {"ok": True}
-
-
-# ---- 使用记录 ----
+# ---- 价值记录（时间 + 内容 + 当前价值）----
 
 @router.post("/items/{item_id}/valuations")
 def create_valuation(item_id: int, body: ValueRecordIn, db: Session = Depends(get_db)):
     _get_item(db, item_id)
     rec = ValueRecord(
         item_id=item_id, value_date=body.value_date or date.today(),
-        value=body.value, notes=body.notes,
+        value=body.value, notes=body.content,
     )
     db.add(rec)
     db.commit()
@@ -166,7 +118,7 @@ def update_valuation(rec_id: int, body: ValueRecordIn, db: Session = Depends(get
         raise HTTPException(404, "记录不存在")
     rec.value_date = body.value_date or rec.value_date
     rec.value = body.value
-    rec.notes = body.notes
+    rec.notes = body.content
     db.commit()
     return {"ok": True}
 
@@ -198,8 +150,14 @@ def create_usage(item_id: int, body: UsageIn, db: Session = Depends(get_db)):
     elif body.action == "status_change":
         if not body.to_status:
             raise HTTPException(400, "状态变更必须指定 to_status")
+        if body.to_status not in USER_SETTABLE_STATUSES:
+            raise HTTPException(400, "状态不合法")
+        if cascade.status_locked(item):
+            raise HTTPException(
+                400, "该物品是子物品，状态随主物品管理，不可单独修改；如需修改请先解除挂靠")
         # change_status 会自己写一条记录，避免重复
-        cascade.change_status(db, item, body.to_status, body.display_date, body.notes)
+        cascade.change_status(db, item, body.to_status, body.display_date, body.notes,
+                              record_date=body.record_date)
         db.commit()
         return {"ok": True}
     db.add(rec)

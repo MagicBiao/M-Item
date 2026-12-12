@@ -3,7 +3,7 @@
 > 本文档记录 M-Item 的全部设计决策（界面设计、数据模型、业务规则、图片管线、部署方案），
 > 作为需求向程序设计的转化记录。后续修改设计请同步更新此文档。
 >
-> 生成日期：2026-09-05　版本：1.0.0
+> 生成日期：2026-09-05　版本：1.2.0（初版 1.0.0；1.1 安全加固；1.2 新增 MCP、下线计划、状态规则调整）
 
 ---
 
@@ -37,15 +37,14 @@
 | `/` | 总览 | 统计卡（在用/闲置/**物品价值=仅实物**/**虚拟物品投入**/**售出金额**）、最新物品（最近编辑的 4 个实物）、物品价值排行（价值 Top5 实物）、分类价值 Top8 条图（仅实物）、续费提醒、最近动态与待办速览同行 |
 | `/items` | 物品（实物） | 仅显示实物。筛选（关键词/状态/分类/位置/标签/仅顶层）+ 卡片/表格双视图 + 多选批量（改状态/打标签/移分类/移位置/删除）|
 | `/virtual` | 虚拟物品 | 仅显示虚拟物品（买断 Key / 续费订阅），结构与物品页一致；新增入口固定创建虚拟物品 |
-| `/items/:id` | 物品详情 | 图片与凭证管理、基本信息（保修期高亮）、价值卡（日均价/次均价）、订阅续费卡、购买/售出/使用记录、子物品管理（返回链接按实物/虚拟自动指向对应列表）|
-| `/items/new` · `/virtual/new` · `/items/:id/edit` | 物品编辑 | 分组表单：基本/价格与计价/自动续费/备注；新增时类型由入口菜单决定并锁定 |
+| `/items/:id` | 物品详情 | 图片与凭证管理、基本信息（价格构成/型号/保修期高亮）、价值卡（最终价/当前价值+涨跌/日均价/次均价）、订阅续费卡、充值（虚拟）/价值/使用记录、子物品管理（返回链接按实物/虚拟自动指向对应列表）|
+| `/items/new` · `/virtual/new` · `/items/:id/edit` | 物品编辑 | 分组表单：基本/价格与计价（价格、优惠、返利、到付、运费、最终价、型号、SN）/自动续费/备注；新增时类型由入口菜单决定并锁定 |
 | `/categories` | 分类管理 | 树 + 图标选择器（内置 50 个图标或上传自动裁 256px 方形） |
 | `/tags` | 标签管理 | 颜色、隐藏标签、使用计数 |
 | `/locations` | 位置管理 | 树 + 唯一编号 + 位置图片 |
 | `/todos` | 待办 | 单一清单（原"想要/待办"已合并），可关联物品一键跳转 |
-| `/plans` · `/plans/:id` | 计划 | 任务清单（排序）+ markdown 正文 + 关联物品（带图）+ 收支得失小计 |
 | `/gallery` | 图库管理（入口在设置页） | 全部图片网格、拍摄/添加日期排序、引用信息、未使用筛选与一键清理；侧栏菜单不再直接入口 |
-| `/settings` | 设置 | 外观（主题色/深色）、图片处理参数、密码保护、数据备份下载 |
+| `/settings` | 设置 | 外观（主题色/深色）、图片处理参数、密码保护、**AI 接入（MCP）**、数据备份下载与恢复 |
 | `/login` | 登录 | 启用密码保护后显示 |
 
 ---
@@ -56,12 +55,13 @@
 - **前端** Vue 3 + Vite + Element Plus + Pinia + Vue Router + ECharts + marked
 - **部署** 多阶段 Dockerfile（node 构建前端 → python 运行），FastAPI 托管前端静态文件，**单容器单端口 8000**；数据卷 `/data`（数据库 + 图床文件）
 - **认证** 可选密码保护（默认关闭）：settings 中开启后，除 `/api/auth/*` 外全部要求 Bearer token（HMAC 签名，30 天有效）
+- **AI 接入（MCP）** 官方 `mcp` Python SDK（FastMCP）挂在同一 FastAPI 进程上，Streamable HTTP 端点 `/mcp`（stateless，无额外进程/端口）；工具直接调用服务层与数据库（与 Web API 同一套规则），鉴权用独立的长期令牌（`settings.mcp.token`，请求头 `Authorization: Bearer`），可在设置页查看/关闭/重置。
 
 ```
 M-Item/
-├── backend/app/{main.py, core, models.py, schemas.py, api/, services/}
+├── backend/app/{main.py, mcp_server.py, core, models.py, schemas.py, api/, services/}
 ├── frontend/{src/{views,components,layout,router,stores,styles,api}, public}
-├── scripts/{smoke_test.py, gen_icon.py}
+├── scripts/{smoke_test.py, seed_demo.py, gen_icon.py}
 ├── data/                  # 运行时数据（Docker 卷挂载点）
 ├── Dockerfile / docker-compose.yml
 ├── DESIGN.md（本文档）/ README.md
@@ -80,53 +80,59 @@ M-Item/
 | `item_tags` | item_id, tag_id | 多对多 |
 | `items` | 见 3.2 | 物品主表 |
 | `locations` | name, parent_id, **code**(唯一), image_id | 树状位置，编号可自动生成如 `1-2-1` |
-| `purchase_records` | record_type(**purchase/recharge**), title, record_date, platform, account, price, discount, rebate, ecards_used, is_cod, shipping_fee, final_price, final_price_manual | 购买记录与虚拟物品**充值记录**通用 |
-| `sale_records` | sale_date, channel, account, buyer_info(长文本), deal_price, is_cod, shipping_fee, commission, refunded_to_buyer, has_dispute, final_price, **archived** | 售出记录 |
+| `purchase_records` | title, record_date, platform, account, price, final_price, final_price_manual | **仅虚拟物品充值记录**（表名沿用历史；实物购买流水已并入 items 价格字段） |
 | `usage_records` | **record_date**(操作日期), **display_date**(显示日期), action(status_change/use_count), from/to_status, count_delta | 使用记录 |
-| `value_records` | **value_date**(确定价值的时间), **value**, notes(价值变动原因) | 价值记录：物品价值 = 最新一条价值记录，无记录时回落购买链路 |
+| `value_records` | **value_date**(时间), **value**(当前价值), notes(内容，如"闲鱼市场价""出闲鱼""送人") | 价值记录（v1.2 起合并原售出记录）；当前价值 = 最新一条 |
 | `images` | stored_name, thumb_name, width/height, **taken_at**(EXIF), sha256 | 图床主表 |
 | `image_refs` | image_id, ref_type, ref_id | **引用表：孤儿检测/清理的唯一依据** |
 | `todos` | title, kind(want/do), done, item_id | 想要/待办 |
-| `plans` / `plan_tasks` / `plan_item_links` | title, content(markdown) / content, done, sort_order / plan_id, item_id | 计划三件套 |
-| `settings` | key, value(JSON) | 图像参数/外观/认证配置 |
+| `settings` | key, value(JSON) | 图像参数/外观/认证配置/MCP 开关与令牌 |
+
+> v1.2 起两处历史表不再读写，为保留旧数据未 DROP：
+> - 计划：`plans` / `plan_tasks` / `plan_item_links`（`plan_attachment` 图片引用由迁移清理）
+> - 售出：`sale_records`（历史售出记录由迁移转换成 `value_records`，行已删除，表结构保留）
 
 ### 3.2 items 物品主表
 
-- **类型**：`item_type` physical/virtual；虚拟物品 `virtual_type` **permanent(永久)/onetime(单次)/monthly(包月)**；旧值 buyout/subscription 启动时自动迁移为 permanent/monthly
-- **状态**：`in_use` 在用 / `idle` 闲置 / `lent` 借出 / `fault` 故障 / `scrapped` 报废 / `sold` 售出（后四者+售出视为"不可用"）
+- **类型**：`item_type` physical/virtual；虚拟物品 `virtual_type` **permanent(永久)/onetime(单次)/monthly(包月)/yearly(包年)**；旧值 buyout/subscription 启动时自动迁移为 permanent/monthly
+- **状态**：`in_use` 在用 / `idle` 闲置 / `lent` 借出 / `disabled` 停用 / `fault` 故障 / `scrapped` 报废 / `sold` 售出 / `child` 子物品。
+  **新建物品默认 `idle`**；`child` 为系统状态（挂靠后自动设置，用户不可修改）；不可用状态 = sold/fault/scrapped（日均价算到这里为止）
 - **层级**：`parent_item_id` 指向主物品（如电脑里的内存条）；`sold_via_parent_id` 记录"随主物品售出"
-- **价格**：purchase_date / purchase_price（基准）；精确到手价以购买记录为准
-- **计价**：`pricing_method` none(不计算) / daily(按日均) / per_use(按次)
-- **其他**：warranty_end 保修至、sn_code、notes、use_count
-- **订阅专属**：auto_renew、renew_cycle(month/year)、renew_start_date、total_cost(总成本)
+- **价格与计价**：`purchase_date` / `purchase_price`（价格）；价格构成 `discount`（优惠）、`rebate`（返利）、`is_cod`（到付）、`shipping_fee`（运费）、`final_price`（最终价，可手动覆盖）、`final_price_manual`；`model`（型号）、`warranty_end`（保修至）、`sn_code`、`notes`、`use_count`
+- **计价方式**：`pricing_method` none(不计算) / daily(按日均) / per_use(按次)
+- **订阅专属**：auto_renew、renew_cycle(month/year)、renew_start_date、total_cost(总成本，充值记录自动汇总)
 
 ---
 
 ## 四、核心业务规则（程序化定义）
 
-### 4.1 最终价自动计算（可手动覆盖，`final_price_manual` 标记）
+### 4.1 最终价与当前价值（可手动覆盖，`final_price_manual` 标记）
 
-- **购买**：`final = price − discount − rebate − ecards_used + shipping_fee`
-  （到付运费同样是支出，照常计入；e卡返还记入 rebate，e卡抵扣记入 ecards_used）
-- **售出**：`final = deal_price − commission − (is_cod ? 0 : shipping_fee) − refunded_to_buyer`
-  （到付=对方承担运费，我方运费强制 0；到手刀退款记入 refunded_to_buyer）
-- 修改未手动覆盖的记录时自动重算。
+- **最终价（初始价值）**：`final = 价格 − 优惠 − 返利 + 运费（仅到付时计入）`
+  - 到付 = 自己付运费，运费计入成本；未开启到付时运费按 0 计（前端置灰并清零）
+  - 最终价留空 = 自动计算（不落库、随价格字段实时重算）；填写则视为手动值优先
+  - 实物价格直接在物品上维护（v1.2 取消了实物购买流水）
+- **当前价值**：**最新一条价值记录的价格**；无记录时 = 最终价（虚拟单次/包月/包年无价格时回落充值汇总的总成本）
+- **涨跌**：`当前价值 − 最终价`，展示在价值后括号内：`270 (-30)`、`320 (+20)`、无变化不显示括号；**涨红跌绿**
 
-### 4.2 价值计算
+### 4.2 价值记录与计价
 
-- **价值基准**：**最新一条价值记录的 value 优先**；否则取最新购买记录的 final_price > item.purchase_price。
-  价值重估只改变金额，日均价的使用时长起点仍从购买日计算
-- **日均价**（daily）：价值基准 ÷（购入日 → 首次转为不可用状态的使用记录显示日；仍可用则算到今天）
-- **次均价**（per_use）：价值基准 ÷ 使用次数（usage_records 累加，次数修正同步回退）
-- **订阅**：总成本 = 充值记录自动汇总（可再编辑）；下次续费日由 renew_start_date 按月/按年推进（含月末截断，如 1/31 → 2/28），总览页展示 30 天内提醒
+- **价值记录（v1.2 合并原售出记录）**：参数为 **时间 + 内容 + 价格**；内容自由填写（"闲鱼市场价""出闲鱼""送人"等）
+  - 首条"初始价值"记录由物品最终价派生，展示在记录列表最上方，**只读、不可编辑/删除**
+  - 价值走势折线图以初始值为起点 + 全部记录
+- **日均价**（daily）：最终价 ÷（购入日 → 首次转为不可用状态的使用记录显示日；仍可用则算到今天）
+- **次均价**（per_use）：最终价 ÷ 使用次数（usage_records 累加，次数修正同步回退）
+- **订阅**：总成本 = 充值记录自动汇总（可编辑）；下次续费日由 renew_start_date 按月/按年推进（含月末截断，如 1/31 → 2/28），总览页展示 30 天内提醒
 
 ### 4.3 主/子物品级联
 
-1. **主物品售出** → 全部子物品（递归）自动置为 `sold` 并记录 `sold_via_parent_id`，各写一条使用记录（"随主物品售出"）；子物品详情页显示"⚠ 随主物品售出，去主物品查看"
-2. **子物品禁止直接售出**（API 400 拦截），提示去主物品操作
-3. **挂靠为子物品时**：自身及子树的原售出记录全部归档（archived），即"变为附属物后不再有自己的售出信息"
-4. **防环**：不能挂靠到自己或自己的后代下
-5. 主物品退出售出状态时解除子物品的"随主售出"标记
+1. **挂靠为子物品时**：自身及整棵子树在原状态上写一条使用记录，状态**清空并改为 `child`（子物品）**；同时自身及子树的售出记录全部归档（archived），即"变为附属物后不再有自己的售出信息"
+2. **`child` 状态不可由用户修改**：单条改状态、批量改状态、使用记录中的状态变更、MCP 工具四条路径统一 400 拦截，提示"状态随主物品管理"；前端详情页隐藏状态选择器
+3. **解除挂靠**：该物品状态恢复为 `idle`（闲置）并写使用记录；其子树仍为子物品（仍挂在它下面）
+4. **主物品售出** → 全部子物品（递归）自动置为 `sold` 并记录 `sold_via_parent_id`，各写一条使用记录（"随主物品售出"）；子物品详情页显示"⚠ 随主物品售出，去主物品查看"
+5. **子物品禁止直接售出**（API 400 拦截），提示去主物品操作
+6. **防环**：不能挂靠到自己或自己的后代下
+7. 主物品退出售出状态时解除子物品的"随主售出"标记，并把子物品恢复为售出前的状态（`child`）
 
 ### 4.4 批量操作
 
@@ -168,14 +174,23 @@ M-Item/
 
 ## 七、验证记录
 
-- 后端单元测试 `backend/tests/`（pytest）：**47 项断言全部通过**（价值计算与续费日期、级联与防环、密码哈希新旧格式、token、路径穿越/引用校验/记录编辑约束/登录限速、待办部分更新、迁移数据修复与悬空清理等 API 回归），CI 由 GitHub Actions 自动运行（pytest + 冒烟 + 前端构建）
-- 后端冒烟测试 `scripts/smoke_test.py`：**140 项断言全部通过**（覆盖分类/标签/位置树、购买最终价计算与手动覆盖、日均价、使用记录双日期、子物品售出级联、订阅总成本与续费日（动态日期）、图片压缩/图标裁切/孤儿清理、批量操作、删除保护、设置读写、备份下载、路径穿越拦截与上传大小限制）
+- 后端单元测试 `backend/tests/`（pytest）：**64 项全部通过**（价值计算与续费日期、最终价构成、涨跌、级联与防环、挂靠状态锁、密码哈希新旧格式、token、路径穿越/引用校验/记录编辑约束/登录限速、待办部分更新、迁移数据修复与悬空清理、购买/售出记录迁移到新口径、MCP 工具与令牌鉴权等），CI 由 GitHub Actions 自动运行（pytest + 冒烟 + 前端构建）
+- 后端冒烟测试 `scripts/smoke_test.py`：**155 项断言全部通过**（覆盖分类/标签/位置树、最终价自动/手动、当前价值与涨跌、日均价、使用记录双日期、新建闲置与挂靠状态锁、子物品售出级联、订阅总成本与续费日（动态日期）、图片压缩/图标裁切/孤儿清理、批量操作、删除保护、设置读写、备份下载、MCP 令牌鉴权与初始化、路径穿越拦截与上传大小限制）
+- MCP 实测：官方 MCP 客户端（Streamable HTTP）连接 `/mcp`，22 个工具可发现；无令牌 401、错令牌 401、关闭服务 403；`get_overview`/`create_item`/`list_items`/`delete_item` 调用成功
 - 恢复链路实测：备份下载 → 恢复往返成功，恢复前自动快照落盘
-- 前端 `npm run build` 通过（element-plus 按需后主 chunk gzip 157KB）；浏览器逐页实测（总览/列表/详情/图库/计划 markdown 消毒/包年详情/对话框与消息提示）正常、无控制台错误
+- 前端 `npm run build` 通过（element-plus 按需后主 chunk gzip 157KB）；浏览器逐页实测（总览/列表/详情/图库/设置页 MCP 配置/包年详情/对话框与消息提示）正常、无控制台错误
 - 移动端适配通过 CSS 断点实现（<768px 底部 Tab + 抽屉菜单）
 
 ## 八、变更记录
 
+- **2026-12-12 v1.2（本次）**：
+  1. **新增 MCP（AI 接入）**：官方 `mcp` SDK（FastMCP）挂载在同一 FastAPI 进程，Streamable HTTP 端点 `/mcp`；22 个工具覆盖物品/记录/分类/位置/标签/待办/总览；独立长期令牌鉴权（设置页可查看、复制、重置、临时关闭），令牌与 Web 登录态互不影响；工具直连服务层，业务规则与 Web API 完全一致
+  2. **下线计划功能**：删除 `plans` / `plan_tasks` / `plan_item_links` 模型、API、页面与菜单；清理 `plan_attachment` 图片引用；历史表保留不删（数据留存，不再读写）
+  3. **新建物品默认闲置**：`items.status` 默认值由 `in_use` 改为 `idle`，新增物品一律闲置
+  4. **挂靠状态规则**：物品被挂靠后状态清空并变为 `child`（子物品，前端显示"子物品"，不可修改），解除挂靠后恢复 `idle`；单条/批量/使用记录/MCP 四条修改路径统一拦截；旧数据启动时幂等归一
+  5. **价格与计价增强**：去掉实物购买记录，价格字段上移到物品（价格/优惠/返利/到付/运费/最终价）；**最终价 = 价格 − 优惠 − 返利 + 到付运费**，留空自动计算；新增型号（SN 码上方）
+  6. **价值记录合并售出记录**：删除售出记录功能，统一为「时间 + 内容 + 价格」价值记录；物品最终价作为**初始价值**在记录列表首行只读展示；当前价值 = 最新一条记录价格，价格后括号显示相对初始价值的涨跌（涨红跌绿，无变化不显示）
+  7. 结构调整：列表行装配逻辑抽到 `services/presenters.py`（Web 与 MCP 共用同一口径）；新增 `tests/test_mcp.py`；数据迁移把旧购买记录并入物品价格字段、旧售出记录转成价值记录
 - **2026-09-05 v1.0**：初版交付（功能见上文）。
 - **2026-09-05 依用户反馈调整**：
   1. 物品列表页移除左侧分类树列，分类筛选改顶部下拉
